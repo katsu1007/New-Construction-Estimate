@@ -21,6 +21,9 @@
 | js/pdfvec.js | PDF の線と文字を読む・縮尺（カクジェネから写した物） |
 | js/eqlist.js | 衛生器具表を読む（画面に触らない） |
 | js/takeoff.js | 器具の種類・配管の目安（画面に触らない） |
+| js/snap.js | 吸着（線の端・交わる所・線の上。画面に触らない） |
+| js/dims.js | 寸法の形（画面と PDF で同じ形。大きさは紙の上の mm） |
+| js/export.js | 寸法・印を書き足した PDF を作る（pdf-lib。日本語の字は絵にして貼る） |
 | js/store.js | IndexedDB |
 | sw.js | 端末に控える。**変更したら `VERSION` を上げる**。新しいファイルを足したら一覧にも足す |
 
