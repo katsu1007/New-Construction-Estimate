@@ -24,6 +24,10 @@
 | js/snap.js | 吸着（線の端・交わる所・線の上。画面に触らない） |
 | js/dims.js | 寸法の形（画面と PDF で同じ形。大きさは紙の上の mm） |
 | js/export.js | 寸法・印を書き足した PDF を作る（pdf-lib。日本語の字は絵にして貼る） |
+| js/rooms.js | 部屋（区画）を探す・試し（壁の太い線で囲まれた所に部屋名の文字を合わせる。担当表1番） |
+| js/polyfaces.js | 区画を抜く（カクジェネの js/polygonize.js の polygonizeFaces を写した物） |
+| js/prices.js | 単価表（会社の変更を重ねる・CSV の受け渡し）と見積もりの金額の計算。画面に触らない |
+| js/prices-data.js | 単価表の最初の品目（カクジェネの給排水の単価が土台。値段が見つかった物に出どころと日付） |
 | js/store.js | IndexedDB |
 | sw.js | 端末に控える。**変更したら `VERSION` を上げる**。新しいファイルを足したら一覧にも足す |
 
