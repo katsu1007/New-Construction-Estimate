@@ -1,0 +1,287 @@
+/* 新築の水道の見積もり（試し）— 起動・画面・保存のまとめ役。
+ * ①図面（PDF を入れる）→ ②器具表（品番と数）→ ③平面図（器具・PS・給水元の印）→ ④集計（器具の数・配管の目安・材料） */
+import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
+import { pdfVectors, pdfScale, dimScale, PDF_SCALES } from './pdfvec.js';
+import { parseEquipList, isWaterItem, kindOf, jaPart } from './eqlist.js';
+import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, d = 1) => (v == null || !isFinite(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toFixed(d));
+const app = $('#app');
+const TABS = [['files', '①図面'], ['equip', '②器具表'], ['plan', '③平面図'], ['sum', '④集計']];
+
+let P = null;                 // 開いている案件
+let saving = Promise.resolve();
+const save = () => { if (!P) return saving; const snap = JSON.parse(JSON.stringify(P)); saving = saving.then(() => putProject(snap)); return saving; };
+const ui = { planFile: null, zoom: 1, mode: 'view', sel: null };
+
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+
+/* ---------- 画面の切り替え ---------- */
+async function route() {
+  const m = /^#\/p\/([^/]+)(?:\/(\w+))?/.exec(location.hash);
+  if (!m) { P = null; return home(); }
+  if (!P || P.id !== m[1]) { P = await getProject(m[1]); ui.planFile = null; ui.sel = null; }
+  if (!P) { location.hash = '#/'; return; }
+  const tab = TABS.some(t => t[0] === m[2]) ? m[2] : 'files';
+  app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">‹</a><input id="pname" value="${esc(P.name)}" aria-label="案件の名前"></header>
+    <nav class="tabs">${TABS.map(([k, n]) => `<a href="#/p/${P.id}/${k}" class="${k === tab ? 'on' : ''}">${n}</a>`).join('')}</nav><main id="main"></main>`;
+  $('#pname').onchange = e => { P.name = e.target.value.trim() || '名前のない案件'; save(); };
+  ({ files: filesView, equip: equipView, plan: planView, sum: sumView })[tab]($('#main'));
+}
+window.addEventListener('hashchange', route);
+
+/* ---------- 案件の一覧 ---------- */
+async function home() {
+  const list = await listProjects();
+  app.innerHTML = `<header class="bar"><h1>新築の水道の見積もり</h1></header><main class="pad">
+    <button id="newp" class="primary">＋ 新しい案件</button>
+    <ul class="plist">${list.map(p => `<li><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${new Date(p.updated || 0).toLocaleDateString('ja-JP')}・図面${(p.files || []).length}枚</small><button data-del="${p.id}" class="ghost">消す</button></li>`).join('') || '<li class="empty">まだ案件がありません。「新しい案件」から始めてください。</li>'}</ul>
+    <p class="note">図面は、この端末の中だけに保存します。</p></main>`;
+  $('#newp').onclick = async () => { const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, materials: {}, created: Date.now() }; await putProject(p); location.hash = `#/p/${p.id}/files`; };
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { const p = list.find(x => x.id === b.dataset.del); if (p && confirm(`「${p.name}」を消しますか？元に戻せません。`)) { await delProject(p); home(); } });
+}
+
+/* ---------- ①図面 ---------- */
+async function analyze(rec, blob) {
+  const v = await pdfVectors(blob);
+  rec.pages = v.pages;
+  const eq = parseEquipList(v.texts), byText = pdfScale(v.texts), byDim = dimScale(v);
+  /* 器具表のカードがあれば器具表、縮尺が分かる線の図面なら平面図。どちらでもない物（仕上表など）は使わない（選び直せる） */
+  if (!rec.kind) rec.kind = eq.length >= 2 ? 'eq' : (v.segs.length >= 50 && (byDim || byText) ? 'plan' : 'other');
+  if (rec.kind === 'eq') {
+    P.equip = (P.equip || []).filter(r => r.fileId !== rec.id);
+    eq.forEach(c => P.equip.push({ id: uid(), fileId: rec.id, ...c, qty: c.qty ?? 1, water: isWaterItem(c), kind: kindOf(c.item) }));
+    rec.rooms = rec.rooms || 1;
+  }
+  if (rec.kind === 'plan') {
+    rec.N = (byDim && byDim.N) || byText || 50;
+    rec.nFrom = byDim ? '寸法の数字から' : byText ? '図面の縮尺の文字から' : '決められなかったので 1/50 にしました';
+    if (byDim && byText && byDim.N !== byText) rec.nFrom = `寸法の数字から（図面には 1/${byText} と書いてあります）`;
+    if (!(P.marks[rec.id] || []).length) P.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
+  }
+}
+
+function filesView(el) {
+  const files = P.files || [];
+  el.innerHTML = `<section class="pad">
+    <label class="drop"><input type="file" id="fin" accept="application/pdf,.pdf" multiple hidden><b>図面の PDF を入れる</b><span>平面図と衛生器具表を入れてください（何枚でも）</span></label>
+    <div id="busy" class="note" hidden>読み込んでいます…</div>
+    <ul class="flist">${files.map(f => `<li data-id="${f.id}">
+      <div class="fname">${esc(f.name)}${f.pages > 1 ? `<small>（${f.pages}ページ。1ページ目だけ使います）</small>` : ''}</div>
+      <div class="frow"><select data-k="kind"><option value="plan"${f.kind === 'plan' ? ' selected' : ''}>平面図</option><option value="eq"${f.kind === 'eq' ? ' selected' : ''}>衛生器具表</option><option value="other"${f.kind === 'other' ? ' selected' : ''}>使わない</option></select>
+      ${f.kind === 'plan' ? `<label>縮尺 1/<select data-k="N">${PDF_SCALES.map(n => `<option${n === f.N ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}
+      ${f.kind === 'eq' ? `<label>部屋の数 <input type="number" min="1" step="1" data-k="rooms" value="${f.rooms || 1}"></label>` : ''}
+      <button class="ghost" data-k="del">消す</button></div>
+      ${f.kind === 'plan' ? `<small class="note">縮尺：${esc(f.nFrom || '')}</small>` : ''}
+      ${f.kind === 'other' ? '<small class="note">平面図でも衛生器具表でもないと見て、使わないにしました。平面図なら選び直してください。</small>' : ''}
+      ${f.kind === 'eq' ? `<small class="note">器具 ${(P.equip || []).filter(r => r.fileId === f.id).length} 件を読みました。表の数は1部屋あたりとして、部屋の数をかけます。</small>` : ''}
+    </li>`).join('')}</ul>
+    ${files.length ? '' : '<p class="note">お客さんの図面は、この端末の中だけに保存します。どこにも送りません。</p>'}</section>`;
+  $('#fin').onchange = async e => {
+    const list = [...e.target.files]; if (!list.length) return;
+    $('#busy').hidden = false;
+    for (const file of list) {
+      const rec = { id: uid(), name: file.name };
+      try { await putFile(rec.id, file); await analyze(rec, file); P.files.push(rec); }
+      catch (err) { console.error(err); await delFile(rec.id); toast(`${file.name} を読めませんでした`); }
+    }
+    await save(); filesView(el);
+  };
+  el.querySelectorAll('.flist li').forEach(li => {
+    const f = P.files.find(x => x.id === li.dataset.id);
+    li.querySelectorAll('[data-k]').forEach(c => {
+      const k = c.dataset.k;
+      if (k === 'del') c.onclick = async () => { if (!confirm(`「${f.name}」を消しますか？この図面の印と器具も消えます。`)) return; P.files = P.files.filter(x => x !== f); P.equip = P.equip.filter(r => r.fileId !== f.id); delete P.marks[f.id]; await delFile(f.id); await save(); filesView(el); };
+      else c.onchange = async () => {
+        if (k === 'kind') { f.kind = c.value; if (f.kind !== 'eq') P.equip = P.equip.filter(r => r.fileId !== f.id); if (f.kind !== 'other') { $('#busy').hidden = false; await analyze(f, await getFile(f.id)); } }
+        else if (k === 'N') { f.N = +c.value; f.nFrom = '手で選びました'; }
+        else if (k === 'rooms') f.rooms = Math.max(1, Math.round(+c.value || 1));
+        await save(); filesView(el);
+      };
+    });
+  });
+}
+
+/* ---------- ②器具表 ---------- */
+function equipView(el) {
+  const eqFiles = P.files.filter(f => f.kind === 'eq');
+  const rows = P.equip || [];
+  const kindSel = (r) => `<select data-k="kind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${r.kind === k ? ' selected' : ''}>${v.name}</option>`).join('')}</select>`;
+  const group = (fid, title, rooms) => {
+    const rs = rows.filter(r => (r.fileId || '') === fid);
+    return `<h2>${esc(title)}${rooms ? `<small>部屋の数 ${rooms}</small>` : ''}</h2>
+    <div class="tw"><table class="eq"><thead><tr><th>水道</th><th>場所</th><th>器具</th><th>メーカー・品番</th><th>数</th><th>種類</th><th></th></tr></thead><tbody>
+    ${rs.map(r => `<tr data-id="${r.id}" class="${r.water ? '' : 'dim'}"><td><input type="checkbox" data-k="water"${r.water ? ' checked' : ''} aria-label="水道の工事に入れる"></td>
+      <td><input data-k="loc" value="${esc(jaPart(r.loc))}"></td><td><input data-k="item" value="${esc(jaPart(r.item))}"></td>
+      <td><input data-k="maker" value="${esc(jaPart(r.maker))}"><input data-k="code" value="${esc(r.code)}" class="code"></td>
+      <td><input type="number" min="0" step="1" data-k="qty" value="${r.qty ?? 1}" class="num"></td><td>${kindSel(r)}</td><td><button class="ghost" data-k="del" aria-label="この行を消す">×</button></td></tr>`).join('')}
+    </tbody></table></div><button class="ghost add" data-add="${fid}">＋ 行を足す</button>`;
+  };
+  el.innerHTML = `<section class="pad">
+    <p class="note">「水道」に印がある物を、水道の工事として数えます。タオル掛け・紙巻器などの取り付けるだけの物は、最初から外してあります。</p>
+    ${eqFiles.map(f => group(f.id, f.name, f.rooms || 1)).join('')}
+    ${group('', eqFiles.length ? '手で足した器具' : '器具（衛生器具表の PDF を ①図面 で入れると、ここに並びます）', 0)}</section>`;
+  el.querySelectorAll('tr[data-id]').forEach(tr => {
+    const r = rows.find(x => x.id === tr.dataset.id);
+    tr.querySelectorAll('[data-k]').forEach(c => {
+      const k = c.dataset.k;
+      if (k === 'del') c.onclick = () => { P.equip = P.equip.filter(x => x !== r); save(); equipView(el); };
+      else c.onchange = () => { r[k] = k === 'water' ? c.checked : k === 'qty' ? Math.max(0, +c.value || 0) : c.value; if (k === 'item' && r.kind === 'other') r.kind = kindOf(c.value); save(); if (k === 'water') tr.classList.toggle('dim', !c.checked); };
+    });
+  });
+  el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { P.equip.push({ id: uid(), fileId: b.dataset.add, loc: '', item: '', maker: '', code: '', qty: 1, water: true, kind: 'other' }); save(); equipView(el); });
+}
+
+/* ---------- ③平面図 ---------- */
+const docs = new Map();
+async function pdfPage(fid) {
+  if (!docs.has(fid)) {
+    const blob = await getFile(fid);
+    const base = new URL('../vendor/pdfjs/', import.meta.url).href;
+    const lib = window.pdfjsLib || (window.pdfjsLib = await import(base + 'pdf.min.mjs'));
+    lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+    const doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, cMapUrl: base + 'cmaps/', cMapPacked: true }).promise;
+    docs.set(fid, await doc.getPage(1));
+  }
+  return docs.get(fid);
+}
+const MODES = [['view', '選ぶ'], ...Object.entries(KINDS).filter(([k]) => k !== 'other').map(([k, v]) => [k, v.name]), ['ps', 'PS'], ['src', '給水元']];
+const markName = m => (KINDS[m.type] ? KINDS[m.type].name : POINTS[m.type] || m.type);
+
+async function planView(el) {
+  const plans = P.files.filter(f => f.kind === 'plan');
+  if (!plans.length) { el.innerHTML = '<p class="pad note">平面図がありません。①図面 で平面図の PDF を入れてください。</p>'; return; }
+  if (!plans.some(f => f.id === ui.planFile)) ui.planFile = plans[0].id;
+  const f = plans.find(x => x.id === ui.planFile);
+  el.innerHTML = `<div class="ptools">
+      ${plans.length > 1 ? `<select id="pf">${plans.map(x => `<option value="${x.id}"${x.id === f.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
+      <div class="modes">${MODES.map(([k, n]) => `<button data-mode="${k}" class="${ui.mode === k ? 'on' : ''} m-${KINDS[k] ? 'fx' : k}">${n}</button>`).join('')}</div>
+      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button></div></div>
+    <p class="hint" id="hint"></p>
+    <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
+    <div class="sheet" id="sheet" hidden></div>`;
+  const hint = () => { $('#hint').textContent = ui.mode === 'view' ? '印をタップすると、直したり消したりできます。' : `図面をタップすると「${MODES.find(m => m[0] === ui.mode)[1]}」の印を置きます。`; };
+  hint();
+  if ($('#pf')) $('#pf').onchange = e => { ui.planFile = e.target.value; ui.sel = null; planView(el); };
+  el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { ui.mode = b.dataset.mode; el.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); hint(); });
+  $('#zi').onclick = () => { ui.zoom = Math.min(8, ui.zoom * 1.5); draw(true); };
+  $('#zo').onclick = () => { ui.zoom = Math.max(1, ui.zoom / 1.5); draw(true); };
+
+  const page = await pdfPage(f.id);
+  const vp1 = page.getViewport({ scale: 1 }), W = vp1.width, H = vp1.height;
+  const marks = () => (P.marks[f.id] || (P.marks[f.id] = []));
+  let task = null;
+  async function draw(keepCenter) {
+    const wrap = $('#pwrap'); if (!wrap) return;
+    const cx = keepCenter ? (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(1, wrap.scrollWidth) : 0, cy = keepCenter ? (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(1, wrap.scrollHeight) : 0;
+    const cssW = wrap.clientWidth * ui.zoom, s = cssW / W, cssH = H * s;
+    const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(14e6 / (cssW * cssH)));   // iPhone の大きさの上限の手前まで
+    const cv = $('#cv'); cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px'; cv.width = Math.floor(cssW * dpr); cv.height = Math.floor(cssH * dpr);
+    const pin = $('#pin'); pin.style.width = cssW + 'px'; pin.style.height = cssH + 'px';
+    const ov = $('#ov'); ov.setAttribute('viewBox', `0 0 ${W} ${H}`); ov.style.width = cssW + 'px'; ov.style.height = cssH + 'px';
+    if (keepCenter) { wrap.scrollLeft = cx * cssW - wrap.clientWidth / 2; wrap.scrollTop = cy * cssH - wrap.clientHeight / 2; }
+    overlay();
+    if (task) task.cancel();
+    task = page.render({ canvasContext: cv.getContext('2d'), viewport: page.getViewport({ scale: s * dpr }) });
+    try { await task.promise; } catch (e) { /* 描き直しで取り消した */ }
+  }
+  function overlay() {
+    const ov = $('#ov'); if (!ov) return;
+    const cssW = parseFloat(ov.style.width) || 1, u = W / cssW;             // 画面の 1px が何ポイントか
+    const { rows } = pipeRuns(marks(), f.N);
+    const byId = Object.fromEntries(marks().map(m => [m.id, m]));
+    const Y = y => H - y, path = pts => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${Y(y).toFixed(1)}`).join('');
+    let lines = '';
+    rows.forEach(r => { const m = byId[r.id];
+      if (r.src) lines += `<path d="${path(elbowPath(m, byId[r.src]))}" class="ln-w"/>`;
+      if (r.ps) lines += `<path d="${path(elbowPath(m, byId[r.ps]))}" class="ln-d${drainOf(m) === '温泉排水' ? ' onsen' : ''}"/>`; });
+    let n = 0;
+    const dots = marks().map(m => {
+      const fx = !!KINDS[m.type], R = (fx ? 11 : 10) * u, cls = fx ? 'mk-fx' : `mk-${m.type}`, sel = ui.sel === m.id ? ' sel' : '';
+      const label = fx ? String(++n) : m.type === 'ps' ? 'PS' : '水';
+      return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="translate(${m.x.toFixed(1)},${Y(m.y).toFixed(1)})">${fx ? `<circle r="${R}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(label.length > 1 ? 9 : 12) * u}" dy="${4 * u}">${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
+    }).join('');
+    ov.innerHTML = `<g class="lines">${lines}</g>${dots}`;
+  }
+  $('#ov').addEventListener('click', e => {
+    const g = e.target.closest('.mk');
+    if (g) { ui.sel = g.dataset.id; sheet(); overlay(); return; }
+    if (ui.mode === 'view') { ui.sel = null; $('#sheet').hidden = true; overlay(); return; }
+    const r = $('#ov').getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width * W, y = H - (e.clientY - r.top) / r.height * H;
+    marks().push({ id: uid(), type: ui.mode, x, y }); save(); overlay();
+  });
+  function sheet() {
+    const m = marks().find(x => x.id === ui.sel), sh = $('#sheet');
+    if (!m) { sh.hidden = true; return; }
+    const r = pipeRuns(marks(), f.N).rows.find(x => x.id === m.id);
+    sh.hidden = false;
+    sh.innerHTML = `<b>${esc(markName(m))}</b>${m.auto ? '<small>（図面の文字から置いた印）</small>' : ''}
+      ${r ? `<div class="note">${r.hot ? '給水・給湯' : '給水'} ${r.supply == null ? '給水元がありません' : fmt(r.supply) + 'm'}／排水（${r.drain}） ${r.drainLen == null ? 'PS がありません' : fmt(r.drainLen) + 'm'}</div>` : ''}
+      <div class="row">${KINDS[m.type] ? `<button id="ons" class="${m.onsen ? 'on' : ''}">温泉の排水にする</button><select id="ty">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === m.type ? ' selected' : ''}>${v.name}</option>`).join('')}</select>` : ''}
+      <button id="mdel" class="danger">消す</button><button id="mclose" class="ghost">閉じる</button></div>`;
+    if ($('#ons')) $('#ons').onclick = () => { m.onsen = !m.onsen; save(); sheet(); overlay(); };
+    if ($('#ty')) $('#ty').onchange = e => { m.type = e.target.value; save(); sheet(); overlay(); };
+    $('#mdel').onclick = () => { P.marks[f.id] = marks().filter(x => x !== m); ui.sel = null; save(); sh.hidden = true; overlay(); };
+    $('#mclose').onclick = () => { ui.sel = null; sh.hidden = true; overlay(); };
+  }
+  if (ui.sel) sheet();
+  await draw(false);
+  window.onresize = () => { if ($('#pwrap')) draw(true); };
+}
+
+/* ---------- ④集計 ---------- */
+function totals() {
+  const eqFiles = Object.fromEntries(P.files.filter(f => f.kind === 'eq').map(f => [f.id, f]));
+  const equip = (P.equip || []).filter(r => r.water).map(r => { const rooms = eqFiles[r.fileId] ? (eqFiles[r.fileId].rooms || 1) : 1; return { ...r, rooms, total: (r.qty || 0) * rooms }; });
+  const plans = P.files.filter(f => f.kind === 'plan').map(f => ({ f, ...pipeRuns(P.marks[f.id] || [], f.N), marks: P.marks[f.id] || [] }));
+  const pipe = Object.fromEntries(SYSTEMS.map(s => [s, plans.reduce((t, p) => t + p.total[s], 0)]));
+  return { equip, plans, pipe };
+}
+
+function sumView(el) {
+  const { equip, plans, pipe } = totals();
+  const mat = P.materials || (P.materials = {});
+  /* 器具表の数と、平面図に置いた印の数を種類ごとに比べる（入れ忘れ・置き忘れの確かめ） */
+  const cmp = {};
+  equip.forEach(r => { if (['tap', 'other'].includes(r.kind)) return; (cmp[r.kind] || (cmp[r.kind] = { eq: 0, plan: 0 })).eq += r.total; });
+  plans.forEach(p => p.marks.forEach(m => { if (!KINDS[m.type] || ['tap', 'other'].includes(m.type)) return; (cmp[m.type] || (cmp[m.type] = { eq: 0, plan: 0 })).plan++; }));
+  const anyEq = P.files.some(f => f.kind === 'eq');
+  el.innerHTML = `<section class="pad">
+    <h2>器具（衛生器具表から）</h2>
+    ${equip.length ? `<div class="tw"><table class="sum"><thead><tr><th>場所</th><th>器具</th><th>メーカー・品番</th><th>1部屋</th><th>部屋</th><th>合計</th></tr></thead><tbody>
+      ${equip.map(r => `<tr><td>${esc(jaPart(r.loc))}</td><td>${esc(jaPart(r.item))}</td><td>${esc(jaPart(r.maker))} ${esc(r.code)}</td><td class="n">${r.qty}</td><td class="n">${r.rooms}</td><td class="n"><b>${r.total}</b></td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="note">まだありません。①図面 で衛生器具表の PDF を入れるか、②器具表 で手で足してください。</p>'}
+    ${Object.keys(cmp).length ? `<h2>器具表と平面図の数の比べ</h2><div class="tw"><table class="sum"><thead><tr><th>種類</th><th>器具表</th><th>平面図の印</th><th></th></tr></thead><tbody>
+      ${Object.entries(cmp).map(([k, c]) => `<tr><td>${KINDS[k].name}</td><td class="n">${anyEq ? c.eq : '—'}</td><td class="n">${c.plan}</td><td>${anyEq && c.eq !== c.plan ? '<span class="warn">合っていません</span>' : ''}</td></tr>`).join('')}
+    </tbody></table></div><p class="note">器具表の数は「1部屋の数 × 部屋の数」、平面図は入れた平面図すべての印の数です。平面図が全部の部屋の分そろっていない時は合いません。</p>` : ''}
+
+    <h2>配管の目安（平面図から）</h2>
+    <p class="note">給水・給湯は一番近い給水元から、排水は一番近い PS まで、縦と横の距離を足した長さです。天井裏・床下・立ち上がりの分は入っていません。</p>
+    ${plans.map(p => `<h3>${esc(p.f.name)}<small>1/${p.f.N}</small></h3>${p.rows.length ? `<div class="tw"><table class="sum"><thead><tr><th>#</th><th>器具</th><th>給水・給湯</th><th>排水</th></tr></thead><tbody>
+      ${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${r.name}</td><td class="n">${r.supply == null ? '<span class="warn">給水元なし</span>' : fmt(r.supply) + 'm' + (r.hot ? '' : '（水だけ）')}</td><td class="n">${r.drainLen == null ? '<span class="warn">PSなし</span>' : `${r.drain} ${fmt(r.drainLen)}m`}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="note">器具の印がまだありません。③平面図 で置いてください。</p>'}`).join('') || '<p class="note">平面図がありません。</p>'}
+
+    <h2>材料（配管の種類ごと）</h2>
+    <div class="tw"><table class="sum"><thead><tr><th>配管</th><th>長さの目安</th><th>材料（管の種類・太さ）</th></tr></thead><tbody>
+      ${SYSTEMS.map(s => `<tr><td>${s}</td><td class="n">${fmt(pipe[s])}m</td><td><input data-mat="${esc(s)}" value="${esc(mat[s] || '')}" placeholder="会社の人に確かめて入れてください"></td></tr>`).join('')}
+    </tbody></table></div>
+    <button id="csv" class="primary">表計算の形（CSV）で書き出す</button></section>`;
+  el.querySelectorAll('[data-mat]').forEach(i => i.onchange = () => { mat[i.dataset.mat] = i.value; save(); });
+  $('#csv').onclick = () => {
+    const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`, L = [];
+    L.push(['器具（衛生器具表から）'], ['場所', '器具', 'メーカー', '品番', '1部屋の数', '部屋の数', '合計']);
+    equip.forEach(r => L.push([jaPart(r.loc), jaPart(r.item), jaPart(r.maker), r.code, r.qty, r.rooms, r.total]));
+    L.push([], ['配管の目安（m）'], ['図面', '#', '器具', '給水・給湯', '排水の種類', '排水']);
+    plans.forEach(p => p.rows.forEach((r, i) => L.push([p.f.name, i + 1, r.name, fmt(r.supply), r.drain, fmt(r.drainLen)])));
+    L.push([], ['配管', '長さの目安（m）', '材料']);
+    SYSTEMS.forEach(s => L.push([s, fmt(pipe[s]), mat[s] || '']));
+    const blob = new Blob(['\ufeff' + L.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${P.name}_水道.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+}
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js');
+route();
