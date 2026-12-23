@@ -16,8 +16,8 @@ export const KIND_LAB = { wc: 's-l-wc-on', urinal: 's-l-ur-on', basin: 's-l-hw-o
 export const KIND_PART = { wc: 's-pt-wc', urinal: 's-pt-wc', basin: 's-pt-wb', hand: 's-pt-wb', sink: 's-pt-wb', tap: 's-pt-f', bath: 's-pt-ub', wm: 's-pt-f' };
 /* 配管の系統ごとの管・保温材・手間（最初の当て方。集計の画面で選び直せる） */
 export const SYS_PIPE = {
-  給水: { pipe: 's-p-px16', ins: 's-h-16', lab: 's-l-pw' },
-  給湯: { pipe: 's-p-px16', ins: 's-h-16', lab: 's-l-ph' },
+  給水: { pipe: 'n-p-px16h', ins: '', lab: 's-l-pw' },
+  給湯: { pipe: 'n-p-px16h', ins: '', lab: 's-l-ph' },
   汚水: { pipe: 's-p-vp75', ins: '', lab: 's-l-pd' },
   雑排水: { pipe: 's-p-vp50', ins: '', lab: 's-l-pd' },
   温泉排水: { pipe: 's-p-htvp40', ins: '', lab: 's-l-pd' },

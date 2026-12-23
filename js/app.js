@@ -57,7 +57,7 @@ function pricesView() {
       <td>${p.added ? '<button class="ghost" data-act="del" aria-label="この品目を消す">×</button>' : p.changed ? '<button class="ghost" data-act="reset">戻す</button>' : ''}</td></tr>`;
   app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">‹</a><h1>単価表</h1></header><main class="pad">
     <p class="note">値段は税抜の目安です。会社の値段に変えてください。変えた値段はこの端末に保存し、すべての案件の見積もりに使います。ほかの端末や会社の人には「CSV に書き出す」で渡し、受け取った側は「CSV を読み込む」で入れてください。</p>
-    <p class="note">配管の 1m あたりの相場は、ネットでは確かめられませんでした（有料の積算資料に載っている値段のため）。出どころが「カクジェネの単価」の物は、前の水道概算の目安です。値段が 0 の品目は、会社の値段を入れてください。</p>
+    <p class="note">主な器具・取付・管は、Web の通販や工事店の料金表の値段を集めた平均です（税抜にしています。出どころに件数と幅）。配管の手間（1m）など Web で見つからなかった物は、前の水道概算の目安（出どころ「カクジェネの単価」）のままです。値段が 0 の品目は、会社の値段を入れてください。</p>
     <div class="hrow"><button id="pcsv">CSV に書き出す</button><label class="btn">CSV を読み込む<input type="file" id="pin" accept=".csv,text/csv" hidden></label><button id="preset" class="ghost">全部最初に戻す</button></div>
     <input id="pq" type="search" placeholder="品名・品番で探す" value="${esc(q)}" class="search">
     ${PRICE_CATS.map(([c, n]) => { const rs = list.filter(p => p.cat === c && show(p)); return `<details class="pcat" ${c === 'pipe' && !q ? '' : 'open'}><summary>${n}<small>${rs.length} 品目</small></summary>
