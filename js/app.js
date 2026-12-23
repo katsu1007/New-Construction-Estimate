@@ -2,7 +2,7 @@
  * ①図面（PDF を入れる）→ ②器具表（品番と数）→ ③平面図（器具・PS・給水元の印）→ ④集計（器具の数・配管の目安・材料） */
 import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES } from './pdfvec.js';
-import { parseEquipList, isWaterItem, kindOf, jaPart } from './eqlist.js';
+import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } from './eqlist.js';
 import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
@@ -55,7 +55,7 @@ async function analyze(rec, blob) {
   if (!rec.kind) rec.kind = eq.length >= 2 ? 'eq' : (v.segs.length >= 50 && (byDim || byText) ? 'plan' : 'other');
   if (rec.kind === 'eq') {
     P.equip = (P.equip || []).filter(r => r.fileId !== rec.id);
-    eq.forEach(c => P.equip.push({ id: uid(), fileId: rec.id, ...c, qty: c.qty ?? 1, water: isWaterItem(c), kind: kindOf(c.item) }));
+    eq.forEach(c => P.equip.push({ id: uid(), fileId: rec.id, ...c, qty: c.qty ?? 1, water: isWaterItem(c), kind: kindOf(c.item), onsen: onsenDefault(c) }));
     rec.rooms = rec.rooms || 1;
   }
   if (rec.kind === 'plan') {
@@ -115,15 +115,16 @@ function equipView(el) {
   const group = (fid, title, rooms) => {
     const rs = rows.filter(r => (r.fileId || '') === fid);
     return `<h2>${esc(title)}${rooms ? `<small>部屋の数 ${rooms}</small>` : ''}</h2>
-    <div class="tw"><table class="eq"><thead><tr><th>水道</th><th>場所</th><th>器具</th><th>メーカー・品番</th><th>数</th><th>種類</th><th></th></tr></thead><tbody>
+    <div class="tw"><table class="eq"><thead><tr><th>水道</th><th>場所</th><th>器具</th><th>メーカー・品番</th><th>数</th><th>種類</th><th>温泉</th><th></th></tr></thead><tbody>
     ${rs.map(r => `<tr data-id="${r.id}" class="${r.water ? '' : 'dim'}"><td><input type="checkbox" data-k="water"${r.water ? ' checked' : ''} aria-label="水道の工事に入れる"></td>
       <td><input data-k="loc" value="${esc(jaPart(r.loc))}"></td><td><input data-k="item" value="${esc(jaPart(r.item))}"></td>
       <td><input data-k="maker" value="${esc(jaPart(r.maker))}"><input data-k="code" value="${esc(r.code)}" class="code"></td>
-      <td><input type="number" min="0" step="1" data-k="qty" value="${r.qty ?? 1}" class="num"></td><td>${kindSel(r)}</td><td><button class="ghost" data-k="del" aria-label="この行を消す">×</button></td></tr>`).join('')}
+      <td><input type="number" min="0" step="1" data-k="qty" value="${r.qty ?? 1}" class="num"></td><td>${kindSel(r)}</td><td><input type="checkbox" data-k="onsen"${isOnsen(r) ? ' checked' : ''} aria-label="温泉に使う"></td><td><button class="ghost" data-k="del" aria-label="この行を消す">×</button></td></tr>`).join('')}
     </tbody></table></div><button class="ghost add" data-add="${fid}">＋ 行を足す</button>`;
   };
   el.innerHTML = `<section class="pad">
     <p class="note">「水道」に印がある物を、水道の工事として数えます。タオル掛け・紙巻器などの取り付けるだけの物は、最初から外してあります。</p>
+    <p class="note">「温泉」は温泉に使う器具です。Vola の水栓と、「温泉」と書いてある物に最初から印を付けています。違う時は外してください。</p>
     ${eqFiles.map(f => group(f.id, f.name, f.rooms || 1)).join('')}
     ${group('', eqFiles.length ? '手で足した器具' : '器具（衛生器具表の PDF を ①図面 で入れると、ここに並びます）', 0)}</section>`;
   el.querySelectorAll('tr[data-id]').forEach(tr => {
@@ -131,7 +132,7 @@ function equipView(el) {
     tr.querySelectorAll('[data-k]').forEach(c => {
       const k = c.dataset.k;
       if (k === 'del') c.onclick = () => { P.equip = P.equip.filter(x => x !== r); save(); equipView(el); };
-      else c.onchange = () => { r[k] = k === 'water' ? c.checked : k === 'qty' ? Math.max(0, +c.value || 0) : c.value; if (k === 'item' && r.kind === 'other') r.kind = kindOf(c.value); save(); if (k === 'water') tr.classList.toggle('dim', !c.checked); };
+      else c.onchange = () => { r[k] = k === 'water' || k === 'onsen' ? c.checked : k === 'qty' ? Math.max(0, +c.value || 0) : c.value; if (k === 'item' && r.kind === 'other') r.kind = kindOf(c.value); save(); if (k === 'water') tr.classList.toggle('dim', !c.checked); };
     });
   });
   el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { P.equip.push({ id: uid(), fileId: b.dataset.add, loc: '', item: '', maker: '', code: '', qty: 1, water: true, kind: 'other' }); save(); equipView(el); });
@@ -353,8 +354,8 @@ function sumView(el) {
   const anyEq = P.files.some(f => f.kind === 'eq');
   el.innerHTML = `<section class="pad">
     <h2>器具（衛生器具表から）</h2>
-    ${equip.length ? `<div class="tw"><table class="sum"><thead><tr><th>場所</th><th>器具</th><th>メーカー・品番</th><th>1部屋</th><th>部屋</th><th>合計</th></tr></thead><tbody>
-      ${equip.map(r => `<tr><td>${esc(jaPart(r.loc))}</td><td>${esc(jaPart(r.item))}</td><td>${esc(jaPart(r.maker))} ${esc(r.code)}</td><td class="n">${r.qty}</td><td class="n">${r.rooms}</td><td class="n"><b>${r.total}</b></td></tr>`).join('')}
+    ${equip.length ? `<div class="tw"><table class="sum"><thead><tr><th>場所</th><th>器具</th><th>メーカー・品番</th><th>温泉</th><th>1部屋</th><th>部屋</th><th>合計</th></tr></thead><tbody>
+      ${equip.map(r => `<tr><td>${esc(jaPart(r.loc))}</td><td>${esc(jaPart(r.item))}</td><td>${esc(jaPart(r.maker))} ${esc(r.code)}</td><td>${isOnsen(r) ? '温泉' : ''}</td><td class="n">${r.qty}</td><td class="n">${r.rooms}</td><td class="n"><b>${r.total}</b></td></tr>`).join('')}
     </tbody></table></div>` : '<p class="note">まだありません。①図面 で衛生器具表の PDF を入れるか、②器具表 で手で足してください。</p>'}
     ${Object.keys(cmp).length ? `<h2>器具表と平面図の数の比べ</h2><div class="tw"><table class="sum"><thead><tr><th>種類</th><th>器具表</th><th>平面図の印</th><th></th></tr></thead><tbody>
       ${Object.entries(cmp).map(([k, c]) => `<tr><td>${KINDS[k].name}</td><td class="n">${anyEq ? c.eq : '—'}</td><td class="n">${c.plan}</td><td>${anyEq && c.eq !== c.plan ? '<span class="warn">合っていません</span>' : ''}</td></tr>`).join('')}
@@ -374,8 +375,8 @@ function sumView(el) {
   el.querySelectorAll('[data-mat]').forEach(i => i.onchange = () => { mat[i.dataset.mat] = i.value; save(); });
   $('#csv').onclick = () => {
     const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`, L = [];
-    L.push(['器具（衛生器具表から）'], ['場所', '器具', 'メーカー', '品番', '1部屋の数', '部屋の数', '合計']);
-    equip.forEach(r => L.push([jaPart(r.loc), jaPart(r.item), jaPart(r.maker), r.code, r.qty, r.rooms, r.total]));
+    L.push(['器具（衛生器具表から）'], ['場所', '器具', 'メーカー', '品番', '温泉に使う', '1部屋の数', '部屋の数', '合計']);
+    equip.forEach(r => L.push([jaPart(r.loc), jaPart(r.item), jaPart(r.maker), r.code, isOnsen(r) ? '○' : '', r.qty, r.rooms, r.total]));
     L.push([], ['配管の目安（m）'], ['図面', '#', '器具', '給水・給湯', '排水の種類', '排水']);
     plans.forEach(p => p.rows.forEach((r, i) => L.push([p.f.name, i + 1, r.name, fmt(r.supply), r.drain, fmt(r.drainLen)])));
     L.push([], ['配管', '長さの目安（m）', '材料']);
