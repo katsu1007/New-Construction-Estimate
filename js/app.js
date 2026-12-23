@@ -6,6 +6,7 @@ import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } fr
 import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
+import { findRooms } from './rooms.js';
 import { priceList, PRICE_CATS, BASE_PRICES, SYS_PIPE, bodyFor, estimate, priceCsvRows, priceCsvImport, parseCsv } from './prices.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -207,9 +208,17 @@ async function pdfPage(fid) {
   return docs.get(fid);
 }
 /* 吸着に使う図面の線（開いた時に1回だけ読む） */
+const vecOf = fid => { if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).catch(() => null)); return vecs.get(fid); };
+const idxs = new Map(), roomsCache = new Map();
 function snapIndex(fid) {
-  if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).then(v => buildLayered(v.segs)).catch(() => null));
-  return vecs.get(fid);
+  if (!idxs.has(fid)) idxs.set(fid, vecOf(fid).then(v => v && buildLayered(v.segs)));
+  return idxs.get(fid);
+}
+/* 部屋を探す（試し）。縮尺が変わったら探し直す */
+function roomsOf(f) {
+  const key = f.id + '|' + f.N;
+  if (!roomsCache.has(key)) roomsCache.set(key, vecOf(f.id).then(v => v && findRooms(v, f.N)).catch(e => { console.error(e); return null; }));
+  return roomsCache.get(key);
 }
 const MODES = [['view', '選ぶ'], ['measure', '測る'], ...Object.entries(KINDS).filter(([k]) => k !== 'other').map(([k, v]) => [k, v.name]), ['ps', 'PS'], ['src', '給水元']];
 const markName = m => (KINDS[m.type] ? KINDS[m.type].name : POINTS[m.type] || m.type);
@@ -225,11 +234,12 @@ async function planView(el) {
   el.innerHTML = `<div class="ptools">
       ${plans.length > 1 ? `<select id="pf">${plans.map(x => `<option value="${x.id}"${x.id === f.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
       <div class="modes">${MODES.map(([k, n]) => `<button data-mode="${k}" class="${ui.mode === k ? 'on' : ''} m-${KINDS[k] ? 'fx' : k}">${n}</button>`).join('')}</div>
-      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="xp" class="xp">PDF</button></div></div>
+      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="rm" class="xp${ui.rooms ? ' on' : ''}">部屋</button><button id="xp" class="xp">PDF</button></div></div>
     <p class="hint" id="hint"></p>
     <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div class="sheet" id="sheet" hidden></div>`;
   let pend = null;                                    // 測る：1点目
+  let rooms = null;                                   // 部屋を探した結果（試し）
   const hint = (msg) => {
     $('#hint').textContent = msg || (ui.mode === 'view' ? '印や寸法をタップすると、直したり消したりできます。'
       : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。角（線の端・交わる所）にも、壁の途中（線の上）にも吸い付きます。')
@@ -241,10 +251,12 @@ async function planView(el) {
   $('#zi').onclick = () => { ui.zoom = Math.min(10, ui.zoom * 1.5); draw(true); };
   $('#zo').onclick = () => { ui.zoom = Math.max(1, ui.zoom / 1.5); draw(true); };
   $('#xp').onclick = () => exportSheet();
+  $('#rm').onclick = async () => { ui.rooms = !ui.rooms; $('#rm').classList.toggle('on', ui.rooms); if (ui.rooms) { rooms = await roomsOf(f); roomSheet(); } else { $('#sheet').hidden = true; } overlay(); };
 
   const page = await pdfPage(f.id);
   const vp1 = page.getViewport({ scale: 1 }), W = vp1.width, H = vp1.height, T = vp1.transform;
   const idxP = snapIndex(f.id);
+  if (ui.rooms) rooms = await roomsOf(f);
   const marks = () => (P.marks[f.id] || (P.marks[f.id] = []));
   const dims = () => (P.dims[f.id] || (P.dims[f.id] = []));
   let task = null;
@@ -286,7 +298,11 @@ async function planView(el) {
       return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle r="${R}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(label.length > 1 ? 9 : 12) * u}" dy="${4 * u}">${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
     }).join('');
     const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
-    ov.innerHTML = `<g transform="matrix(${T.join(',')})"><g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
+    let roomSvg = '';
+    if (ui.rooms && rooms) roomSvg = rooms.rooms.map(r => { const c = r.poly.reduce((a, p) => [a[0] + p[0] / r.poly.length, a[1] + p[1] / r.poly.length], [0, 0]);
+      return `<g class="room${r.multi ? ' multi' : ''}"><path d="${path(r.poly)}Z" style="fill:hsla(${(r.no * 67) % 360},70%,55%,.28)"/>
+        <text transform="${up(c[0], c[1])}" font-size="${12 * u}">${r.no}. ${esc(r.name)}</text><text transform="${up(c[0], c[1])}" font-size="${11 * u}" dy="${14 * u}">${fmt(r.area)}㎡</text></g>`; }).join('');
+    ov.innerHTML = `<g transform="matrix(${T.join(',')})">${roomSvg}<g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
   }
   const snapGlyph = (k, u) => { const r = 7 * u;
     return k === 'end' ? `<rect x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}"/>` : k === 'cross' ? `<path d="M${-r},${-r}L${r},${r}M${-r},${r}L${r},${-r}"/>`
@@ -338,6 +354,17 @@ async function planView(el) {
     $('#mdel').onclick = () => { P.marks[f.id] = marks().filter(x => x !== m); ui.sel = null; save(); sh.hidden = true; overlay(); };
     $('#mclose').onclick = () => { ui.sel = null; sh.hidden = true; overlay(); };
   }
+  /* 見つけた部屋の一覧（試し） */
+  function roomSheet() {
+    const sh = $('#sheet'); ui.sel = null; sh.hidden = false;
+    if (!rooms) { sh.innerHTML = '<b>部屋を探せませんでした</b><div class="row"><button id="rclose" class="ghost">閉じる</button></div>'; $('#rclose').onclick = () => { sh.hidden = true; }; return; }
+    const sum = rooms.rooms.reduce((a, r) => a + r.area, 0);
+    sh.innerHTML = `<b>部屋 ${rooms.rooms.length} 室（試し）</b><small>壁の太い線で囲まれた所に、部屋名の文字を合わせました。家具は広さから引いていません。</small>
+      <ol class="rlist">${rooms.rooms.map(r => `<li>${esc(r.name)}　${fmt(r.area)}㎡${r.multi ? '<span class="warn">（名前が2つ以上：仕切りが読めていないかもしれません）</span>' : ''}</li>`).join('')}</ol>
+      <div class="note">合計 ${fmt(sum)}㎡${rooms.missing.length ? `／区画が見つからない部屋名：${rooms.missing.map(esc).join('・')}` : ''}${rooms.unnamed ? `／名前の無い区画 ${rooms.unnamed} 個（部屋かどうか分かりません）` : ''}</div>
+      <div class="row"><button id="rclose" class="ghost">閉じる</button></div>`;
+    $('#rclose').onclick = () => { sh.hidden = true; };
+  }
   /* PDF に書き出す（印刷・共有） */
   function exportSheet() {
     const sh = $('#sheet'); ui.sel = null; overlay(); sh.hidden = false;
@@ -359,7 +386,7 @@ async function planView(el) {
       } catch (err) { console.error(err); toast('PDF を作れませんでした'); $('#xgo').disabled = false; $('#xgo').textContent = '書き出す'; }
     };
   }
-  if (ui.sel) sheet();
+  if (ui.sel) sheet(); else if (ui.rooms) roomSheet();
   await draw(false);
   window.onresize = () => { if ($('#pwrap')) draw(true); };
 }

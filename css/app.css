@@ -75,6 +75,10 @@ table.sum input { width: 100%; min-width: 180px; font-size: 14px; }
 .modes .m-measure { border-color: #d4002a; color: #d4002a; } .modes .m-measure.on { background: #d4002a; color: #fff; }
 .zoom .xp { width: auto; padding: 0 10px; font-size: 14px; font-weight: 600; }
 .chk { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 15px; } .chk input { width: 22px; height: 22px; }
+.room path { stroke: none; pointer-events: none; }
+.room text { fill: #1a1a1a; text-anchor: middle; font-weight: 600; pointer-events: none; paint-order: stroke; stroke: #fff; stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.zoom .xp.on { background: #1d5f8c; color: #fff; border-color: #1d5f8c; }
+.rlist { margin: 6px 0 6px 1.4em; padding: 0; font-size: 15px; line-height: 1.6; } .rlist .warn { color: #b4660a; font-size: 13px; }
 .hrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; } .hrow .primary { flex: 1; width: auto; margin: 0; }
 .btn { display: inline-flex; align-items: center; justify-content: center; font-size: 14px; padding: 8px 14px; min-height: 40px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--blue); text-decoration: none; font-weight: 600; cursor: pointer; }
 .search { width: 100%; margin: 6px 0 4px; }
