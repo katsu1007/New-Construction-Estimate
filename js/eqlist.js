@@ -55,6 +55,14 @@ export function isWaterItem(c) {
 }
 
 /* 器具の種類（平面図の印と合わせる）。分からなければ 'other' */
+/* 温泉に使う器具か（最初の印）。Vola の水栓は温泉に使える想定（かつ・2026-12-23。あとで器具表の画面で変えられる）。
+ * ほかは、場所・器具・メモに「温泉」「ONSEN」と書いてある物だけ。決めつけないので、それ以外は外しておく */
+export function onsenDefault(c) {
+  const all = [c.loc, c.item, c.maker, c.code, c.note].map(x => String(x || '')).join(' ');
+  return /\bvola\b/i.test(all) || /温泉|onsen/i.test(all);
+}
+export const isOnsen = r => (r.onsen == null ? onsenDefault(r) : !!r.onsen);
+
 export function kindOf(name) {
   const s = norm(name);
   if (/小便器|urinal/i.test(s)) return 'urinal';

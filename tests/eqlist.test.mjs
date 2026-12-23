@@ -54,3 +54,13 @@ const D = { title: '洗面器', loc: 'バニティ', item: '洗面器 /wash basi
   assert.equal(jaPart('TOTO'), 'TOTO');
 }
 console.log('eqlist ok');
+{ // 温泉に使う器具の最初の印
+  const { onsenDefault, isOnsen } = await import('../js/eqlist.js');
+  assert.equal(onsenDefault({ item: '湯水混合栓', maker: 'セラトレーディング', code: 'Vola VL500X-60' }), true);
+  assert.equal(onsenDefault({ loc: '露天風呂 / Outdoor ONSEN', item: '水栓' }), true);
+  assert.equal(onsenDefault({ loc: 'トイレ', item: '便器', maker: 'TOTO', code: 'CES9820' }), false);
+  assert.equal(onsenDefault({ item: '水栓', code: 'VOLAR-1' }), false);                        // 似た品番は違う
+  assert.equal(isOnsen({ code: 'Vola VL500X-60', onsen: false }), false);                     // 外したら外したまま
+  assert.equal(isOnsen({ code: 'Vola VL500X-60' }), true);                                    // 前に作った案件（印の無い行）は最初の印
+  console.log('eqlist onsen ok');
+}
