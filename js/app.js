@@ -237,12 +237,12 @@ async function planView(el) {
       <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="rm" class="xp${ui.rooms ? ' on' : ''}">部屋</button><button id="xp" class="xp">PDF</button></div></div>
     <p class="hint" id="hint"></p>
     <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
-    <div class="sheet" id="sheet" hidden></div>`;
+    <div class="sheet" id="sheet" hidden></div><canvas class="loupe" id="loupe" hidden></canvas>`;
   let pend = null;                                    // 測る：1点目
   let rooms = null;                                   // 部屋を探した結果（試し）
   const hint = (msg) => {
     $('#hint').textContent = msg || (ui.mode === 'view' ? '印や寸法をタップすると、直したり消したりできます。'
-      : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。角（線の端・交わる所）にも、壁の途中（線の上）にも吸い付きます。')
+      : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。押したままにすると虫めがねが出ます。角（線の端・交わる所）にも、壁の途中（線の上）にも吸い付きます。')
       : `図面をタップすると「${MODES.find(m => m[0] === ui.mode)[1]}」の印を置きます。`);
   };
   hint();
@@ -308,25 +308,80 @@ async function planView(el) {
     return k === 'end' ? `<rect x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}"/>` : k === 'cross' ? `<path d="M${-r},${-r}L${r},${r}M${-r},${r}L${r},${-r}"/>`
       : k === 'on' ? `<path d="M0,${-r}L${r},0L0,${r}L${-r},0Z"/>` : `<circle r="${r}"/>`; };
   const toPdf = e => { const r = $('#ov').getBoundingClientRect(); const [x, y] = vp1.convertToPdfPoint((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H); return { x, y }; };
+  /* 測る：点を決める（q は吸い付いた点、p は指の点） */
+  function measureAt(p, q) {
+    if (!pend) { pend = { ...q, raw: p }; hint(); overlay(); return; }
+    q = alignOnSeg(q, pend);                            // 壁の途中なら、1点目からまっすぐの所へ
+    if (Math.hypot(q.x - pend.x, q.y - pend.y) < 1e-3) return;
+    const d = { id: uid(), a: { x: pend.x, y: pend.y }, b: { x: q.x, y: q.y } };
+    const rawDir = dimDir(pend.raw, p);                 // 指でほぼ横・縦に押したら、吸い付いた所が少しずれても横・縦の寸法にする
+    d.dir = rawDir !== 'a' ? rawDir : dimDir(d.a, d.b); d.off = 0;
+    dims().push(d); pend = null; save(); overlay();
+    hint(`${dimMM(d, f.N)}mm を書き足しました（2点目：${SNAP_NAME[q.kind]}）。続けて測れます。`);
+  }
   $('#ov').addEventListener('click', async e => {
     const g = e.target.closest('.mk, .dim');
     if (g && ui.mode !== 'measure') { ui.sel = g.dataset.id; sheet(); overlay(); return; }
     if (ui.mode === 'view') { ui.sel = null; $('#sheet').hidden = true; overlay(); return; }
     const p = toPdf(e);
-    if (ui.mode === 'measure') {
-      let q = snapLayered(await idxP, p, SNAP_PX * pxPt());
-      if (!pend) { pend = { ...q, raw: p }; hint(); overlay(); return; }
-      q = alignOnSeg(q, pend);                          // 壁の途中なら、1点目からまっすぐの所へ
-      if (Math.hypot(q.x - pend.x, q.y - pend.y) < 1e-3) return;
-      const d = { id: uid(), a: { x: pend.x, y: pend.y }, b: { x: q.x, y: q.y } };
-      const rawDir = dimDir(pend.raw, p);               // 指でほぼ横・縦に押したら、吸い付いた所が少しずれても横・縦の寸法にする
-      d.dir = rawDir !== 'a' ? rawDir : dimDir(d.a, d.b); d.off = 0;
-      dims().push(d); pend = null; save(); overlay();
-      hint(`${dimMM(d, f.N)}mm を書き足しました（2点目：${SNAP_NAME[q.kind]}）。続けて測れます。`);
-      return;
-    }
+    if (ui.mode === 'measure') { measureAt(p, snapLayered(await idxP, p, SNAP_PX * pxPt())); return; }
     marks().push({ id: uid(), type: ui.mode, x: p.x, y: p.y }); save(); overlay();
   });
+
+  /* 虫めがね（測る時）：押したままにすると、指の下を大きくして見せる。指をずらして合わせ、離すとそこに決まる */
+  const LOUPE = 150, LZ = 3, LONG_MS = 250;
+  let IDX = null; idxP.then(x => { IDX = x; });
+  let lp = null;
+  const lcv = $('#loupe'), lg = lcv.getContext('2d');
+  function loupeAt(cx, cy) {
+    const cv = $('#cv'), r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const fx = cx - r.left, fy = cy - r.top;                                       // 指の点（キャンバスの上の画面 px）
+    const p = toPdf({ clientX: cx, clientY: cy });
+    let q = IDX ? snapLayered(IDX, p, SNAP_PX * pxPt()) : { ...p, kind: 'free' };
+    if (pend) q = alignOnSeg(q, pend);
+    lp.p = p; lp.q = q;
+    /* 置き場所：指の上。上に入らない時は下 */
+    let top = cy - LOUPE - 48; if (top < 8) top = cy + 48;
+    lcv.style.left = Math.max(6, Math.min(window.innerWidth - LOUPE - 6, cx - LOUPE / 2)) + 'px'; lcv.style.top = top + 'px';
+    if (lcv.width !== LOUPE * dpr || lcv.height !== LOUPE * dpr) { lcv.width = LOUPE * dpr; lcv.height = LOUPE * dpr; }
+    /* 真ん中に見せる所：吸い付いた点（離すと決まる所）。吸い付かない時は指の点 */
+    const sx = r.width / W, toCss = pt => { const [vx, vy] = vp1.convertToViewportPoint(pt.x, pt.y); return [vx * sx, vy * sx]; };
+    const [ox, oy] = q.kind !== 'free' ? toCss(q) : [fx, fy];
+    const k = cv.width / r.width, src = LOUPE / LZ;                                 // キャンバスの画素 / 画面 px
+    lg.setTransform(1, 0, 0, 1, 0, 0); lg.fillStyle = '#fff'; lg.fillRect(0, 0, lcv.width, lcv.height);
+    lg.drawImage(cv, (ox - src / 2) * k, (oy - src / 2) * k, src * k, src * k, 0, 0, lcv.width, lcv.height);
+    lg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const toL = pt => { const [x, y] = toCss(pt); return [(x - ox) * LZ + LOUPE / 2, (y - oy) * LZ + LOUPE / 2]; };
+    if (pend) { const a = toL(pend), b = toL(q); lg.strokeStyle = '#d4002a'; lg.lineWidth = 1.5; lg.setLineDash([4, 3]); lg.beginPath(); lg.moveTo(a[0], a[1]); lg.lineTo(b[0], b[1]); lg.stroke(); lg.setLineDash([]); }
+    lg.strokeStyle = 'rgba(0,0,0,.45)'; lg.lineWidth = 1; lg.beginPath(); lg.moveTo(LOUPE / 2, 0); lg.lineTo(LOUPE / 2, LOUPE); lg.moveTo(0, LOUPE / 2); lg.lineTo(LOUPE, LOUPE / 2); lg.stroke();   // 決まる所の十字
+    if (q.kind !== 'free') { const gx = (fx - ox) * LZ + LOUPE / 2, gy = (fy - oy) * LZ + LOUPE / 2;   // 指の点（薄い丸）。外に出る時は描かない
+      if (gx > 0 && gx < LOUPE && gy > 0 && gy < LOUPE) { lg.strokeStyle = 'rgba(29,95,140,.7)'; lg.lineWidth = 1.5; lg.beginPath(); lg.arc(gx, gy, 5, 0, Math.PI * 2); lg.stroke(); } }
+    if (q.kind !== 'free') {                                                       // 吸い付く所の印
+      const [x, y] = toL(q), m = 7; lg.strokeStyle = '#ff8a00'; lg.lineWidth = 2.5; lg.beginPath();
+      if (q.kind === 'end') lg.rect(x - m, y - m, 2 * m, 2 * m); else if (q.kind === 'cross') { lg.moveTo(x - m, y - m); lg.lineTo(x + m, y + m); lg.moveTo(x - m, y + m); lg.lineTo(x + m, y - m); } else { lg.moveTo(x, y - m); lg.lineTo(x + m, y); lg.lineTo(x, y + m); lg.lineTo(x - m, y); lg.closePath(); }
+      lg.stroke();
+    }
+    const len = pend ? `　${dimMM({ a: pend, b: q, dir: dimDir(pend.raw || pend, p) !== 'a' ? dimDir(pend.raw || pend, p) : dimDir(pend, q) }, f.N)}mm` : '';
+    hint(`${pend ? '2点目' : '1点目'}：${SNAP_NAME[q.kind]}${len}。指を離すと決まります。`);
+  }
+  const ov = $('#ov');
+  ov.addEventListener('touchstart', e => {
+    if (ui.mode !== 'measure' || e.touches.length !== 1) { if (lp) { clearTimeout(lp.timer); lp = null; lcv.hidden = true; } return; }
+    const t = e.touches[0]; lp = { x0: t.clientX, y0: t.clientY, cx: t.clientX, cy: t.clientY, on: false };
+    lp.timer = setTimeout(() => { if (!lp) return; lp.on = true; lcv.hidden = false; loupeAt(lp.cx, lp.cy); }, LONG_MS);
+  }, { passive: true });
+  ov.addEventListener('touchmove', e => {
+    if (!lp) return; const t = e.touches[0]; lp.cx = t.clientX; lp.cy = t.clientY;
+    if (!lp.on) { if (Math.hypot(lp.cx - lp.x0, lp.cy - lp.y0) > 10) { clearTimeout(lp.timer); lp = null; } return; }   // 動かした＝図面を動かしている
+    e.preventDefault(); loupeAt(lp.cx, lp.cy);
+  }, { passive: false });
+  const endLoupe = (e, place) => {
+    if (!lp) return; clearTimeout(lp.timer);
+    if (lp.on) { e.preventDefault(); lcv.hidden = true; if (place && lp.q) measureAt(lp.p, lp.q); else hint(); }
+    lp = null;
+  };
+  ov.addEventListener('touchend', e => endLoupe(e, true), { passive: false });
+  ov.addEventListener('touchcancel', e => endLoupe(e, false), { passive: false });
   function sheet() {
     const sh = $('#sheet'), m = marks().find(x => x.id === ui.sel), d = dims().find(x => x.id === ui.sel);
     if (d) {

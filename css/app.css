@@ -75,6 +75,9 @@ table.sum input { width: 100%; min-width: 180px; font-size: 14px; }
 .modes .m-measure { border-color: #d4002a; color: #d4002a; } .modes .m-measure.on { background: #d4002a; color: #fff; }
 .zoom .xp { width: auto; padding: 0 10px; font-size: 14px; font-weight: 600; }
 .chk { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 15px; } .chk input { width: 22px; height: 22px; }
+.pwrap { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.loupe { position: fixed; z-index: 50; width: 150px; height: 150px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 4px 16px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.25); pointer-events: none; background: #fff; }
+.loupe[hidden] { display: none; }
 .room path { stroke: none; pointer-events: none; }
 .room text { fill: #1a1a1a; text-anchor: middle; font-weight: 600; pointer-events: none; paint-order: stroke; stroke: #fff; stroke-width: 3px; vector-effect: non-scaling-stroke; }
 .zoom .xp.on { background: #1d5f8c; color: #fff; border-color: #1d5f8c; }
