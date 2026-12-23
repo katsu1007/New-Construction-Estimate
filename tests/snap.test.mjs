@@ -1,6 +1,6 @@
 /* 吸着と寸法の形のテスト（作った線だけ） */
 import assert from 'node:assert/strict';
-import { buildIndex, snapPoint } from '../js/snap.js';
+import { buildIndex, snapPoint, alignOnSeg } from '../js/snap.js';
 import { dimDir, dimMM, dimLenPt, dimShape, mmPt } from '../js/dims.js';
 
 const idx = buildIndex([[0, 0, 100, 0], [50, -50, 50, 50], [0, 0, 0, 80], [200, 200, 400, 260]]);
@@ -18,6 +18,19 @@ const idx = buildIndex([[0, 0, 100, 0], [50, -50, 50, 50], [0, 0, 0, 80], [200, 
 }
 { // 何も無い所はそのまま
   const q = snapPoint(idx, { x: 150, y: 120 }, 10); assert.equal(q.kind, 'free'); assert.deepEqual([q.x, q.y], [150, 120]);
+}
+{ // 角から離れて線のすぐそばなら、角でなく線の上（壁の途中）
+  const q = snapPoint(idx, { x: 0.5, y: 8 }, 10); assert.equal(q.kind, 'on'); assert.ok(Math.abs(q.x) < 1e-9 && Math.abs(q.y - 8) < 1e-9);
+  const c = snapPoint(idx, { x: 2, y: 3 }, 10); assert.equal(c.kind, 'end');          // 角のすぐ近くなら角
+}
+{ // 2点目が壁の途中なら、1点目からまっすぐの所へ寄せる
+  const w = buildIndex([[100, 0, 100, 100], [0, 200, 100, 200]]);
+  const q = alignOnSeg(snapPoint(w, { x: 98, y: 63 }, 10), { x: 10, y: 40 });
+  assert.deepEqual([Math.round(q.x), Math.round(q.y)], [100, 40]);
+  const h = alignOnSeg(snapPoint(w, { x: 55, y: 203 }, 10), { x: 30, y: 120 });
+  assert.deepEqual([Math.round(h.x), Math.round(h.y)], [30, 200]);
+  const out = alignOnSeg(snapPoint(w, { x: 98, y: 63 }, 10), { x: 10, y: 150 });       // 線の外になる時は寄せない
+  assert.equal(Math.round(out.y), 63);
 }
 { // 寸法の向きと長さ（1/50）
   assert.equal(dimDir({ x: 0, y: 0 }, { x: 100, y: 5 }), 'h');
@@ -38,3 +51,13 @@ const idx = buildIndex([[0, 0, 100, 0], [50, -50, 50, 50], [0, 0, 0, 80], [200, 
   assert.ok(sv.text.x < 0);                                                      // 縦の寸法の数字は線の左に
 }
 console.log('snap ok');
+{ // 強い線を先に：細かい柄の線の端より、壁の線を取る
+  const { buildLayered, snapLayered, isStrongSeg } = await import('../js/snap.js');
+  const wall = [0, 0, 0, 300, 'PDF_C7_W3'], tex = [5, 50, 7, 52, 'PDF_C7_W1'], tile = [0, 100, 300, 100, 'PDF_C7_W1'];
+  assert.equal(isStrongSeg(wall), true); assert.equal(isStrongSeg(tex), false); assert.equal(isStrongSeg(tile), false);
+  assert.equal(isStrongSeg([0, 0, 50, 0, 'PDF_FILL', false, '#ffffff']), true); assert.equal(isStrongSeg([0, 0, 50, 0, 'PDF_FILL', false, 'pat']), false);
+  const ix = buildLayered([wall, tex, tile]);
+  const q = snapLayered(ix, { x: 5, y: 51 }, 12); assert.equal(q.kind, 'on'); assert.equal(Math.round(q.x), 0);
+  const t = snapLayered(ix, { x: 150, y: 103 }, 12); assert.equal(t.kind, 'on'); assert.equal(Math.round(t.y), 100);   // 強い線が無い所は全部の線で
+  console.log('snap layered ok');
+}

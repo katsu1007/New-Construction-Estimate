@@ -4,7 +4,7 @@ import { listProjects, getProject, putProject, delProject, putFile, getFile, del
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart } from './eqlist.js';
 import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
-import { buildIndex, snapPoint } from './snap.js';
+import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -151,13 +151,13 @@ async function pdfPage(fid) {
 }
 /* 吸着に使う図面の線（開いた時に1回だけ読む） */
 function snapIndex(fid) {
-  if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).then(v => buildIndex(v.segs)).catch(() => null));
+  if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).then(v => buildLayered(v.segs)).catch(() => null));
   return vecs.get(fid);
 }
 const MODES = [['view', '選ぶ'], ['measure', '測る'], ...Object.entries(KINDS).filter(([k]) => k !== 'other').map(([k, v]) => [k, v.name]), ['ps', 'PS'], ['src', '給水元']];
 const markName = m => (KINDS[m.type] ? KINDS[m.type].name : POINTS[m.type] || m.type);
-const SNAP_PX = 26;                                   // 吸着の強さ（画面の px。指で押しても合うように大きめ）
-const SNAP_NAME = { end: '線の端', cross: '線の交わる所', on: '線の上', free: '吸着なし' };
+const SNAP_PX = 36;                                   // 吸着の強さ（画面の px。指で押しても合うように強め・かつの希望）
+const SNAP_NAME = { end: '線の端', cross: '線の交わる所', on: '線の上（壁の途中）', free: '吸着なし' };
 
 async function planView(el) {
   const plans = P.files.filter(f => f.kind === 'plan');
@@ -175,7 +175,7 @@ async function planView(el) {
   let pend = null;                                    // 測る：1点目
   const hint = (msg) => {
     $('#hint').textContent = msg || (ui.mode === 'view' ? '印や寸法をタップすると、直したり消したりできます。'
-      : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。線の端・交わる所に吸い付きます。')
+      : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。角（線の端・交わる所）にも、壁の途中（線の上）にも吸い付きます。')
       : `図面をタップすると「${MODES.find(m => m[0] === ui.mode)[1]}」の印を置きます。`);
   };
   hint();
@@ -241,10 +241,13 @@ async function planView(el) {
     if (ui.mode === 'view') { ui.sel = null; $('#sheet').hidden = true; overlay(); return; }
     const p = toPdf(e);
     if (ui.mode === 'measure') {
-      const q = snapPoint(await idxP, p, SNAP_PX * pxPt());
-      if (!pend) { pend = q; hint(); overlay(); return; }
+      let q = snapLayered(await idxP, p, SNAP_PX * pxPt());
+      if (!pend) { pend = { ...q, raw: p }; hint(); overlay(); return; }
+      q = alignOnSeg(q, pend);                          // 壁の途中なら、1点目からまっすぐの所へ
       if (Math.hypot(q.x - pend.x, q.y - pend.y) < 1e-3) return;
-      const d = { id: uid(), a: { x: pend.x, y: pend.y }, b: { x: q.x, y: q.y } }; d.dir = dimDir(d.a, d.b); d.off = 0;
+      const d = { id: uid(), a: { x: pend.x, y: pend.y }, b: { x: q.x, y: q.y } };
+      const rawDir = dimDir(pend.raw, p);               // 指でほぼ横・縦に押したら、吸い付いた所が少しずれても横・縦の寸法にする
+      d.dir = rawDir !== 'a' ? rawDir : dimDir(d.a, d.b); d.off = 0;
       dims().push(d); pend = null; save(); overlay();
       hint(`${dimMM(d, f.N)}mm を書き足しました（2点目：${SNAP_NAME[q.kind]}）。続けて測れます。`);
       return;
