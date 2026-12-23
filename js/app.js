@@ -6,6 +6,7 @@ import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } fr
 import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
+import { priceList, PRICE_CATS, BASE_PRICES, SYS_PIPE, bodyFor, estimate, priceCsvRows, priceCsvImport, parseCsv } from './prices.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -18,10 +19,19 @@ let saving = Promise.resolve();
 const save = () => { if (!P) return saving; const snap = JSON.parse(JSON.stringify(P)); saving = saving.then(() => putProject(snap)); return saving; };
 const ui = { planFile: null, zoom: 1, mode: 'view', sel: null };
 
+/* 会社の単価（この端末に保存）。CSV で、ほかの端末・会社の人に渡せる */
+const PKEY = 'nce-prices';
+const loadPrices = () => { try { return JSON.parse(localStorage.getItem(PKEY)) || {}; } catch (e) { return {}; } };
+const savePrices = v => localStorage.setItem(PKEY, JSON.stringify(v));
+const yen = v => (Math.round(v) || 0).toLocaleString('ja-JP');
+const csvText = rows => '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+function download(text, name, type = 'text/csv') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
 
 /* ---------- 画面の切り替え ---------- */
 async function route() {
+  if (location.hash === '#/prices') { P = null; return pricesView(); }
   const m = /^#\/p\/([^/]+)(?:\/(\w+))?/.exec(location.hash);
   if (!m) { P = null; return home(); }
   if (!P || P.id !== m[1]) { P = await getProject(m[1]); ui.planFile = null; ui.sel = null; }
@@ -34,11 +44,57 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 
+/* ---------- 単価表（会社ごとに変えられる） ---------- */
+function pricesView() {
+  const local = loadPrices(), list = priceList(local), q = (pricesView.q || '').trim();
+  const show = p => !q || [p.name, p.spec, p.code].some(v => String(v || '').includes(q));
+  const row = p => `<tr data-id="${esc(p.id)}" class="${p.changed ? 'chg' : ''}${p.price > 0 ? '' : ' zero'}">
+      <td>${p.added ? `<input data-k="name" value="${esc(p.name)}" aria-label="品名"><input data-k="spec" value="${esc(p.spec || '')}" placeholder="規格" aria-label="規格">` : `${esc(p.name)}${p.spec ? `<small>${esc(p.spec)}</small>` : ''}`}</td>
+      <td><input data-k="code" value="${esc(p.code || '')}" placeholder="品番" class="code" aria-label="品番"></td>
+      <td>${p.added ? `<input data-k="unit" value="${esc(p.unit)}" class="unit" aria-label="単位">` : esc(p.unit)}</td>
+      <td><input data-k="price" type="number" min="0" step="1" value="${p.price || 0}" class="yen" aria-label="単価"></td>
+      <td class="src">${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.src || '')}</a>` : esc(p.src || '')}${p.asOf ? `<small>${esc(p.asOf)}</small>` : ''}</td>
+      <td>${p.added ? '<button class="ghost" data-act="del" aria-label="この品目を消す">×</button>' : p.changed ? '<button class="ghost" data-act="reset">戻す</button>' : ''}</td></tr>`;
+  app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">‹</a><h1>単価表</h1></header><main class="pad">
+    <p class="note">値段は税抜の目安です。会社の値段に変えてください。変えた値段はこの端末に保存し、すべての案件の見積もりに使います。ほかの端末や会社の人には「CSV に書き出す」で渡し、受け取った側は「CSV を読み込む」で入れてください。</p>
+    <p class="note">配管の 1m あたりの相場は、ネットでは確かめられませんでした（有料の積算資料に載っている値段のため）。出どころが「カクジェネの単価」の物は、前の水道概算の目安です。値段が 0 の品目は、会社の値段を入れてください。</p>
+    <div class="hrow"><button id="pcsv">CSV に書き出す</button><label class="btn">CSV を読み込む<input type="file" id="pin" accept=".csv,text/csv" hidden></label><button id="preset" class="ghost">全部最初に戻す</button></div>
+    <input id="pq" type="search" placeholder="品名・品番で探す" value="${esc(q)}" class="search">
+    ${PRICE_CATS.map(([c, n]) => { const rs = list.filter(p => p.cat === c && show(p)); return `<details class="pcat" ${c === 'pipe' && !q ? '' : 'open'}><summary>${n}<small>${rs.length} 品目</small></summary>
+      <div class="tw"><table class="eq prices"><thead><tr><th>品名</th><th>品番</th><th>単位</th><th>単価</th><th>出どころ</th><th></th></tr></thead><tbody>${rs.map(row).join('')}</tbody></table></div>
+      <button class="ghost add" data-add="${c}">＋ 品目を足す</button></details>`; }).join('')}
+  </main>`;
+  const commit = () => { savePrices(local); };
+  app.querySelectorAll('tr[data-id]').forEach(tr => {
+    const id = tr.dataset.id, a = (local.added || []).find(x => x.id === id), b = BASE_PRICES.find(x => x.id === id);
+    tr.querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => {
+      const k = inp.dataset.k, v = k === 'price' ? Math.max(0, Math.round(+inp.value || 0)) : inp.value.trim();
+      if (a) a[k] = v;
+      else if (b) { const o = (local.over || (local.over = {}))[id] || {}; if (String(v) === String(b[k] ?? '')) delete o[k]; else o[k] = v; if (Object.keys(o).length) local.over[id] = o; else delete local.over[id]; tr.classList.toggle('chg', !!local.over[id]); }
+      if (k === 'price') tr.classList.toggle('zero', !(v > 0));
+      commit();
+    });
+    tr.querySelectorAll('[data-act]').forEach(btn => btn.onclick = () => {
+      if (btn.dataset.act === 'del') local.added = local.added.filter(x => x.id !== id); else if (local.over) delete local.over[id];
+      commit(); pricesView();
+    });
+  });
+  app.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => { (local.added || (local.added = [])).push({ id: 'co-' + uid(), cat: btn.dataset.add, name: '新しい品目', spec: '', code: '', unit: btn.dataset.add === 'pipe' || btn.dataset.add === 'sup' ? 'm' : '個', price: 0, src: '会社で足した品目', asOf: new Date().toISOString().slice(0, 10) }); commit(); pricesView(); });
+  $('#pq').oninput = e => { pricesView.q = e.target.value; clearTimeout(pricesView.t); pricesView.t = setTimeout(() => { pricesView(); const i = $('#pq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 300); };
+  $('#pcsv').onclick = () => download(csvText(priceCsvRows(priceList(local))), '新築水道_単価表.csv');
+  $('#pin').onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    try { const r = priceCsvImport(parseCsv(await file.text()), local); savePrices(r.local); toast(`${r.n} 品目を読み込みました`); pricesView(); }
+    catch (err) { toast(err.message || 'CSV を読めませんでした'); }
+  };
+  $('#preset').onclick = () => { if (!confirm('変えた値段と、足した品目をすべて消して、最初の値段に戻しますか？')) return; savePrices({}); pricesView(); };
+}
+
 /* ---------- 案件の一覧 ---------- */
 async function home() {
   const list = await listProjects();
   app.innerHTML = `<header class="bar"><h1>新築の水道の見積もり</h1></header><main class="pad">
-    <button id="newp" class="primary">＋ 新しい案件</button>
+    <div class="hrow"><button id="newp" class="primary">＋ 新しい案件</button><a href="#/prices" class="btn">単価表</a></div>
     <ul class="plist">${list.map(p => `<li><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${new Date(p.updated || 0).toLocaleDateString('ja-JP')}・図面${(p.files || []).length}枚</small><button data-del="${p.id}" class="ghost">消す</button></li>`).join('') || '<li class="empty">まだ案件がありません。「新しい案件」から始めてください。</li>'}</ul>
     <p class="note">図面は、この端末の中だけに保存します。</p></main>`;
   $('#newp').onclick = async () => { const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, dims: {}, materials: {}, created: Date.now() }; await putProject(p); location.hash = `#/p/${p.id}/files`; };
@@ -319,7 +375,14 @@ function totals() {
 
 function sumView(el) {
   const { equip, plans, pipe } = totals();
-  const mat = P.materials || (P.materials = {});
+  const mat = P.materials || {};
+  const sel = P.pipeSel || (P.pipeSel = {});
+  const list = priceList(loadPrices()), est = estimate({ equip, pipe, list, pipeSel: sel });
+  const groups = [...new Set(est.lines.map(l => l.group))];
+  const opts = (cat, cur, blank) => `${blank ? `<option value=""${cur ? '' : ' selected'}>使わない</option>` : ''}${list.filter(p => p.cat === cat).map(p => `<option value="${esc(p.id)}"${p.id === cur ? ' selected' : ''}>${esc(p.name)}${p.spec ? ' ' + esc(p.spec) : ''}${p.code ? ' ' + esc(p.code) : ''}（${yen(p.price)}円/${esc(p.unit)}）</option>`).join('')}`;
+  const pick = (s, k, cur, cat, blank) => `<select data-pipe="${esc(s)}|${k}">${opts(cat, cur, blank)}</select>`;
+  /* 器具の行：本体の品目を選び直す（器具表の行の priceId に覚える） */
+  const bodySel = l => (l.rowId ? `<select data-body="${esc(l.rowId)}" class="bsel">${opts('body', l.id, false)}</select>` : esc(l.name));
   /* 器具表の数と、平面図に置いた印の数を種類ごとに比べる（入れ忘れ・置き忘れの確かめ） */
   const cmp = {};
   equip.forEach(r => { if (['tap', 'other'].includes(r.kind)) return; (cmp[r.kind] || (cmp[r.kind] = { eq: 0, plan: 0 })).eq += r.total; });
@@ -340,22 +403,35 @@ function sumView(el) {
       ${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${r.name}</td><td class="n">${r.supply == null ? '<span class="warn">給水元なし</span>' : fmt(r.supply) + 'm' + (r.hot ? '' : '（水だけ）')}</td><td class="n">${r.drainLen == null ? '<span class="warn">PSなし</span>' : `${r.drain} ${fmt(r.drainLen)}m`}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="note">器具の印がまだありません。③平面図 で置いてください。</p>'}`).join('') || '<p class="note">平面図がありません。</p>'}
 
-    <h2>材料（配管の種類ごと）</h2>
-    <div class="tw"><table class="sum"><thead><tr><th>配管</th><th>長さの目安</th><th>材料（管の種類・太さ）</th></tr></thead><tbody>
-      ${SYSTEMS.map(s => `<tr><td>${s}</td><td class="n">${fmt(pipe[s])}m</td><td><input data-mat="${esc(s)}" value="${esc(mat[s] || '')}" placeholder="会社の人に確かめて入れてください"></td></tr>`).join('')}
+    <h2>配管の材料（単価表から）</h2>
+    <div class="tw"><table class="sum"><thead><tr><th>配管</th><th>長さの目安</th><th>管</th><th>保温材</th></tr></thead><tbody>
+      ${SYSTEMS.map(s => { const d = { ...SYS_PIPE[s], ...(sel[s] || {}) };
+        return `<tr><td>${s}</td><td class="n">${fmt(pipe[s])}m</td><td>${pick(s, 'pipe', d.pipe, 'pipe', false)}</td><td>${pick(s, 'ins', d.ins, 'sup', true)}</td></tr>`; }).join('')}
     </tbody></table></div>
+    ${mat && Object.values(mat).some(Boolean) ? `<p class="note">前に書いた材料のメモ：${SYSTEMS.filter(s => mat[s]).map(s => `${s}＝${esc(mat[s])}`).join('／')}</p>` : ''}
+
+    <h2>見積もり（税抜・目安）<small><a href="#/prices">単価表</a>の値段で計算</small></h2>
+    ${est.lines.length ? `<div class="tw"><table class="sum est"><thead><tr><th>品目</th><th>数</th><th>単価</th><th>金額</th></tr></thead><tbody>
+      ${groups.map(g => `<tr class="grp"><td colspan="4">${g}</td></tr>${est.lines.filter(l => l.group === g).map(l => `<tr class="${l.zero ? 'zero' : ''}"><td>${l.group === '器具' ? bodySel(l) : esc(l.name)}${l.spec ? `<small>${esc(l.spec)}</small>` : ''}${l.note ? `<small>${esc(l.note)}</small>` : ''}</td>
+        <td class="n">${fmt(l.qty, l.unit === 'm' ? 1 : 0)}${esc(l.unit)}</td><td class="n">${l.zero ? '<span class="warn">値段なし</span>' : yen(l.price)}</td><td class="n">${yen(l.amount)}</td></tr>`).join('')}`).join('')}
+      <tr class="tot"><td colspan="3">合計（税抜）</td><td class="n">${yen(est.total)}</td></tr>
+      <tr><td colspan="3">消費税（10%）</td><td class="n">${yen(est.tax)}</td></tr>
+      <tr class="tot"><td colspan="3">合計（税込）</td><td class="n">${yen(est.total + est.tax)}</td></tr>
+    </tbody></table></div>
+    <p class="note">器具の本体は、品番が単価表と合えばその品目、合わなければ器具の種類で当てています。違う時は品目を選び直してください。取付の手間・接続部材は器具の種類ごとにまとめています。配管の長さは目安なので、金額も目安です。継手・支持金具は入っていません。${est.zero ? `<span class="warn">値段の無い品目が ${est.zero} 行あります。単価表で値段を入れてください。</span>` : ''}</p>` : '<p class="note">器具か配管の長さが入ると、ここに金額が出ます。</p>'}
     <button id="csv" class="primary">表計算の形（CSV）で書き出す</button></section>`;
-  el.querySelectorAll('[data-mat]').forEach(i => i.onchange = () => { mat[i.dataset.mat] = i.value; save(); });
+  el.querySelectorAll('[data-pipe]').forEach(i => i.onchange = () => { const [s, k] = i.dataset.pipe.split('|'); (P.pipeSel[s] || (P.pipeSel[s] = {}))[k] = i.value; save(); sumView(el); });
+  el.querySelectorAll('[data-body]').forEach(i => i.onchange = () => { const r = P.equip.find(x => x.id === i.dataset.body); if (r) { r.priceId = i.value; save(); sumView(el); } });
   $('#csv').onclick = () => {
-    const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`, L = [];
+    const L = [];
     L.push(['器具（衛生器具表から）'], ['場所', '器具', 'メーカー', '品番', '温泉に使う', '1部屋の数', '部屋の数', '合計']);
     equip.forEach(r => L.push([jaPart(r.loc), jaPart(r.item), jaPart(r.maker), r.code, isOnsen(r) ? '○' : '', r.qty, r.rooms, r.total]));
     L.push([], ['配管の目安（m）'], ['図面', '#', '器具', '給水・給湯', '排水の種類', '排水']);
     plans.forEach(p => p.rows.forEach((r, i) => L.push([p.f.name, i + 1, r.name, fmt(r.supply), r.drain, fmt(r.drainLen)])));
-    L.push([], ['配管', '長さの目安（m）', '材料']);
-    SYSTEMS.forEach(s => L.push([s, fmt(pipe[s]), mat[s] || '']));
-    const blob = new Blob(['\ufeff' + L.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${P.name}_水道.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    L.push([], ['見積もり（税抜・目安）'], ['分け', '品名', '規格', '品番', 'メモ', '数', '単位', '単価', '金額']);
+    est.lines.forEach(l => L.push([l.group, l.name, l.spec, l.code, l.note, l.qty, l.unit, l.price, l.amount]));
+    L.push(['', '合計（税抜）', '', '', '', '', '', '', est.total], ['', '消費税（10%）', '', '', '', '', '', '', est.tax], ['', '合計（税込）', '', '', '', '', '', '', est.total + est.tax]);
+    download(csvText(L), `${P.name}_水道.csv`);
   };
 }
 
