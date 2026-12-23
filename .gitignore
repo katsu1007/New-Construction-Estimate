@@ -1,0 +1,6 @@
+# お客さんの図面・答えは絶対にリポジトリに入れない
+.real/
+*.jww
+*.dxf
+.DS_Store
+node_modules/
