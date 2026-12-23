@@ -67,3 +67,11 @@ table.sum input { width: 100%; min-width: 180px; font-size: 14px; }
 .sheet .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #263238; color: #fff; padding: 10px 16px; border-radius: 20px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
 #toast.on { opacity: 1; }
+.dim line { stroke: #d4002a; stroke-linecap: round; }
+.dim line.hit { stroke: transparent; pointer-events: stroke; }
+.dim text { fill: #d4002a; text-anchor: middle; font-family: Helvetica, Arial, sans-serif; cursor: pointer; }
+.dim.sel line:not(.hit) { stroke: #ff8a00; } .dim.sel text { fill: #ff8a00; }
+.snap rect, .snap path, .snap circle { fill: none; stroke: #ff8a00; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.modes .m-measure { border-color: #d4002a; color: #d4002a; } .modes .m-measure.on { background: #d4002a; color: #fff; }
+.zoom .xp { width: auto; padding: 0 10px; font-size: 14px; font-weight: 600; }
+.chk { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 15px; } .chk input { width: 22px; height: 22px; }

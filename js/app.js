@@ -4,6 +4,8 @@ import { listProjects, getProject, putProject, delProject, putFile, getFile, del
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart } from './eqlist.js';
 import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
+import { buildIndex, snapPoint } from './snap.js';
+import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -39,7 +41,7 @@ async function home() {
     <button id="newp" class="primary">＋ 新しい案件</button>
     <ul class="plist">${list.map(p => `<li><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${new Date(p.updated || 0).toLocaleDateString('ja-JP')}・図面${(p.files || []).length}枚</small><button data-del="${p.id}" class="ghost">消す</button></li>`).join('') || '<li class="empty">まだ案件がありません。「新しい案件」から始めてください。</li>'}</ul>
     <p class="note">図面は、この端末の中だけに保存します。</p></main>`;
-  $('#newp').onclick = async () => { const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, materials: {}, created: Date.now() }; await putProject(p); location.hash = `#/p/${p.id}/files`; };
+  $('#newp').onclick = async () => { const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, dims: {}, materials: {}, created: Date.now() }; await putProject(p); location.hash = `#/p/${p.id}/files`; };
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { const p = list.find(x => x.id === b.dataset.del); if (p && confirm(`「${p.name}」を消しますか？元に戻せません。`)) { await delProject(p); home(); } });
 }
 
@@ -93,7 +95,7 @@ function filesView(el) {
     const f = P.files.find(x => x.id === li.dataset.id);
     li.querySelectorAll('[data-k]').forEach(c => {
       const k = c.dataset.k;
-      if (k === 'del') c.onclick = async () => { if (!confirm(`「${f.name}」を消しますか？この図面の印と器具も消えます。`)) return; P.files = P.files.filter(x => x !== f); P.equip = P.equip.filter(r => r.fileId !== f.id); delete P.marks[f.id]; await delFile(f.id); await save(); filesView(el); };
+      if (k === 'del') c.onclick = async () => { if (!confirm(`「${f.name}」を消しますか？この図面の印と器具も消えます。`)) return; P.files = P.files.filter(x => x !== f); P.equip = P.equip.filter(r => r.fileId !== f.id); delete P.marks[f.id]; if (P.dims) delete P.dims[f.id]; await delFile(f.id); await save(); filesView(el); };
       else c.onchange = async () => {
         if (k === 'kind') { f.kind = c.value; if (f.kind !== 'eq') P.equip = P.equip.filter(r => r.fileId !== f.id); if (f.kind !== 'other') { $('#busy').hidden = false; await analyze(f, await getFile(f.id)); } }
         else if (k === 'N') { f.N = +c.value; f.nFrom = '手で選びました'; }
@@ -135,7 +137,7 @@ function equipView(el) {
 }
 
 /* ---------- ③平面図 ---------- */
-const docs = new Map();
+const docs = new Map(), vecs = new Map();
 async function pdfPage(fid) {
   if (!docs.has(fid)) {
     const blob = await getFile(fid);
@@ -147,31 +149,47 @@ async function pdfPage(fid) {
   }
   return docs.get(fid);
 }
-const MODES = [['view', '選ぶ'], ...Object.entries(KINDS).filter(([k]) => k !== 'other').map(([k, v]) => [k, v.name]), ['ps', 'PS'], ['src', '給水元']];
+/* 吸着に使う図面の線（開いた時に1回だけ読む） */
+function snapIndex(fid) {
+  if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).then(v => buildIndex(v.segs)).catch(() => null));
+  return vecs.get(fid);
+}
+const MODES = [['view', '選ぶ'], ['measure', '測る'], ...Object.entries(KINDS).filter(([k]) => k !== 'other').map(([k, v]) => [k, v.name]), ['ps', 'PS'], ['src', '給水元']];
 const markName = m => (KINDS[m.type] ? KINDS[m.type].name : POINTS[m.type] || m.type);
+const SNAP_PX = 26;                                   // 吸着の強さ（画面の px。指で押しても合うように大きめ）
+const SNAP_NAME = { end: '線の端', cross: '線の交わる所', on: '線の上', free: '吸着なし' };
 
 async function planView(el) {
   const plans = P.files.filter(f => f.kind === 'plan');
   if (!plans.length) { el.innerHTML = '<p class="pad note">平面図がありません。①図面 で平面図の PDF を入れてください。</p>'; return; }
   if (!plans.some(f => f.id === ui.planFile)) ui.planFile = plans[0].id;
   const f = plans.find(x => x.id === ui.planFile);
+  P.dims = P.dims || {};
   el.innerHTML = `<div class="ptools">
       ${plans.length > 1 ? `<select id="pf">${plans.map(x => `<option value="${x.id}"${x.id === f.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
       <div class="modes">${MODES.map(([k, n]) => `<button data-mode="${k}" class="${ui.mode === k ? 'on' : ''} m-${KINDS[k] ? 'fx' : k}">${n}</button>`).join('')}</div>
-      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button></div></div>
+      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="xp" class="xp">PDF</button></div></div>
     <p class="hint" id="hint"></p>
     <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div class="sheet" id="sheet" hidden></div>`;
-  const hint = () => { $('#hint').textContent = ui.mode === 'view' ? '印をタップすると、直したり消したりできます。' : `図面をタップすると「${MODES.find(m => m[0] === ui.mode)[1]}」の印を置きます。`; };
+  let pend = null;                                    // 測る：1点目
+  const hint = (msg) => {
+    $('#hint').textContent = msg || (ui.mode === 'view' ? '印や寸法をタップすると、直したり消したりできます。'
+      : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。線の端・交わる所に吸い付きます。')
+      : `図面をタップすると「${MODES.find(m => m[0] === ui.mode)[1]}」の印を置きます。`);
+  };
   hint();
   if ($('#pf')) $('#pf').onchange = e => { ui.planFile = e.target.value; ui.sel = null; planView(el); };
-  el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { ui.mode = b.dataset.mode; el.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); hint(); });
-  $('#zi').onclick = () => { ui.zoom = Math.min(8, ui.zoom * 1.5); draw(true); };
+  el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { ui.mode = b.dataset.mode; pend = null; el.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); hint(); overlay(); });
+  $('#zi').onclick = () => { ui.zoom = Math.min(10, ui.zoom * 1.5); draw(true); };
   $('#zo').onclick = () => { ui.zoom = Math.max(1, ui.zoom / 1.5); draw(true); };
+  $('#xp').onclick = () => exportSheet();
 
   const page = await pdfPage(f.id);
-  const vp1 = page.getViewport({ scale: 1 }), W = vp1.width, H = vp1.height;
+  const vp1 = page.getViewport({ scale: 1 }), W = vp1.width, H = vp1.height, T = vp1.transform;
+  const idxP = snapIndex(f.id);
   const marks = () => (P.marks[f.id] || (P.marks[f.id] = []));
+  const dims = () => (P.dims[f.id] || (P.dims[f.id] = []));
   let task = null;
   async function draw(keepCenter) {
     const wrap = $('#pwrap'); if (!wrap) return;
@@ -187,34 +205,67 @@ async function planView(el) {
     task = page.render({ canvasContext: cv.getContext('2d'), viewport: page.getViewport({ scale: s * dpr }) });
     try { await task.promise; } catch (e) { /* 描き直しで取り消した */ }
   }
+  const pxPt = () => W / (parseFloat($('#ov').style.width) || 1);   // 画面の 1px が何ポイントか
+  /* 印・寸法・点線は、PDF の座標（y は上向き）のまま描く。全体を PDF の向きに合わせる */
   function overlay() {
     const ov = $('#ov'); if (!ov) return;
-    const cssW = parseFloat(ov.style.width) || 1, u = W / cssW;             // 画面の 1px が何ポイントか
+    const u = pxPt(), up = (x, y) => `translate(${x.toFixed(2)},${y.toFixed(2)}) scale(1,-1)`;
     const { rows } = pipeRuns(marks(), f.N);
     const byId = Object.fromEntries(marks().map(m => [m.id, m]));
-    const Y = y => H - y, path = pts => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${Y(y).toFixed(1)}`).join('');
+    const path = pts => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
     let lines = '';
     rows.forEach(r => { const m = byId[r.id];
       if (r.src) lines += `<path d="${path(elbowPath(m, byId[r.src]))}" class="ln-w"/>`;
       if (r.ps) lines += `<path d="${path(elbowPath(m, byId[r.ps]))}" class="ln-d${drainOf(m) === '温泉排水' ? ' onsen' : ''}"/>`; });
+    const sw = Math.max(mmPt(DIM_STYLE.line), 1.3 * u), fs = Math.max(mmPt(DIM_STYLE.text), 10 * u);
+    const dimSvg = dims().map(d => { const sh = dimShape(d, f.N);
+      return `<g class="dim${ui.sel === d.id ? ' sel' : ''}" data-id="${d.id}">${sh.lines.map(l => `<line x1="${l[0]}" y1="${l[1]}" x2="${l[2]}" y2="${l[3]}" stroke-width="${sw}"/>`).join('')}
+        <line class="hit" x1="${sh.lines[0][0]}" y1="${sh.lines[0][1]}" x2="${sh.lines[0][2]}" y2="${sh.lines[0][3]}" stroke-width="${14 * u}"/>
+        <text transform="translate(${sh.text.x.toFixed(2)},${sh.text.y.toFixed(2)}) rotate(${sh.text.ang.toFixed(2)}) scale(1,-1)" font-size="${fs}">${sh.text.s}</text></g>`; }).join('');
     let n = 0;
     const dots = marks().map(m => {
       const fx = !!KINDS[m.type], R = (fx ? 11 : 10) * u, cls = fx ? 'mk-fx' : `mk-${m.type}`, sel = ui.sel === m.id ? ' sel' : '';
       const label = fx ? String(++n) : m.type === 'ps' ? 'PS' : '水';
-      return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="translate(${m.x.toFixed(1)},${Y(m.y).toFixed(1)})">${fx ? `<circle r="${R}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(label.length > 1 ? 9 : 12) * u}" dy="${4 * u}">${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
+      return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle r="${R}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(label.length > 1 ? 9 : 12) * u}" dy="${4 * u}">${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
     }).join('');
-    ov.innerHTML = `<g class="lines">${lines}</g>${dots}`;
+    const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
+    ov.innerHTML = `<g transform="matrix(${T.join(',')})"><g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
   }
-  $('#ov').addEventListener('click', e => {
-    const g = e.target.closest('.mk');
-    if (g) { ui.sel = g.dataset.id; sheet(); overlay(); return; }
+  const snapGlyph = (k, u) => { const r = 7 * u;
+    return k === 'end' ? `<rect x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}"/>` : k === 'cross' ? `<path d="M${-r},${-r}L${r},${r}M${-r},${r}L${r},${-r}"/>`
+      : k === 'on' ? `<path d="M0,${-r}L${r},0L0,${r}L${-r},0Z"/>` : `<circle r="${r}"/>`; };
+  const toPdf = e => { const r = $('#ov').getBoundingClientRect(); const [x, y] = vp1.convertToPdfPoint((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H); return { x, y }; };
+  $('#ov').addEventListener('click', async e => {
+    const g = e.target.closest('.mk, .dim');
+    if (g && ui.mode !== 'measure') { ui.sel = g.dataset.id; sheet(); overlay(); return; }
     if (ui.mode === 'view') { ui.sel = null; $('#sheet').hidden = true; overlay(); return; }
-    const r = $('#ov').getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width * W, y = H - (e.clientY - r.top) / r.height * H;
-    marks().push({ id: uid(), type: ui.mode, x, y }); save(); overlay();
+    const p = toPdf(e);
+    if (ui.mode === 'measure') {
+      const q = snapPoint(await idxP, p, SNAP_PX * pxPt());
+      if (!pend) { pend = q; hint(); overlay(); return; }
+      if (Math.hypot(q.x - pend.x, q.y - pend.y) < 1e-3) return;
+      const d = { id: uid(), a: { x: pend.x, y: pend.y }, b: { x: q.x, y: q.y } }; d.dir = dimDir(d.a, d.b); d.off = 0;
+      dims().push(d); pend = null; save(); overlay();
+      hint(`${dimMM(d, f.N)}mm を書き足しました（2点目：${SNAP_NAME[q.kind]}）。続けて測れます。`);
+      return;
+    }
+    marks().push({ id: uid(), type: ui.mode, x: p.x, y: p.y }); save(); overlay();
   });
   function sheet() {
-    const m = marks().find(x => x.id === ui.sel), sh = $('#sheet');
+    const sh = $('#sheet'), m = marks().find(x => x.id === ui.sel), d = dims().find(x => x.id === ui.sel);
+    if (d) {
+      sh.hidden = false;
+      sh.innerHTML = `<b>寸法 ${dimMM(d, f.N)}mm</b><small>${{ h: '横', v: '縦', a: '斜め' }[d.dir]}の寸法</small>
+        <div class="row"><button id="dup">線を${d.dir === 'v' ? '右' : '上'}へ</button><button id="ddn">線を${d.dir === 'v' ? '左' : '下'}へ</button><button id="ddir">縦・横・斜めを変える</button>
+        <button id="ddel" class="danger">消す</button><button id="dclose" class="ghost">閉じる</button></div>`;
+      const step = mmPt(DIM_STYLE.step);
+      $('#dup').onclick = () => { d.off = (d.off || 0) + step; save(); overlay(); };
+      $('#ddn').onclick = () => { d.off = (d.off || 0) - step; save(); overlay(); };
+      $('#ddir').onclick = () => { d.dir = { h: 'v', v: 'a', a: 'h' }[d.dir]; d.off = 0; save(); sheet(); overlay(); };
+      $('#ddel').onclick = () => { P.dims[f.id] = dims().filter(x => x !== d); ui.sel = null; save(); sh.hidden = true; overlay(); };
+      $('#dclose').onclick = () => { ui.sel = null; sh.hidden = true; overlay(); };
+      return;
+    }
     if (!m) { sh.hidden = true; return; }
     const r = pipeRuns(marks(), f.N).rows.find(x => x.id === m.id);
     sh.hidden = false;
@@ -226,6 +277,27 @@ async function planView(el) {
     if ($('#ty')) $('#ty').onchange = e => { m.type = e.target.value; save(); sheet(); overlay(); };
     $('#mdel').onclick = () => { P.marks[f.id] = marks().filter(x => x !== m); ui.sel = null; save(); sh.hidden = true; overlay(); };
     $('#mclose').onclick = () => { ui.sel = null; sh.hidden = true; overlay(); };
+  }
+  /* PDF に書き出す（印刷・共有） */
+  function exportSheet() {
+    const sh = $('#sheet'); ui.sel = null; overlay(); sh.hidden = false;
+    sh.innerHTML = `<b>PDF に書き出す</b><small>寸法 ${dims().length} か所</small>
+      <label class="chk"><input type="checkbox" id="xm" checked> 器具・PS・給水元の印も入れる</label>
+      <label class="chk"><input type="checkbox" id="xl"> 配管の点線も入れる</label>
+      <div class="row"><button id="xgo" class="on">書き出す</button><button id="xclose" class="ghost">閉じる</button></div>`;
+    $('#xclose').onclick = () => { sh.hidden = true; };
+    $('#xgo').onclick = async () => {
+      $('#xgo').disabled = true; $('#xgo').textContent = '作っています…';
+      try {
+        const { planPdf } = await import('./export.js');
+        const bytes = new Uint8Array(await (await getFile(f.id)).arrayBuffer());
+        const out = await planPdf(bytes, { dims: dims(), marks: marks(), rows: pipeRuns(marks(), f.N).rows, N: f.N, opt: { marks: $('#xm').checked, pipes: $('#xl').checked } });
+        const name = `${P.name}_${f.name.replace(/\.pdf$/i, '')}_寸法入り.pdf`, file = new File([out], name, { type: 'application/pdf' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { /* 閉じた */ } }
+        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 8000); }
+        sh.hidden = true;
+      } catch (err) { console.error(err); toast('PDF を作れませんでした'); $('#xgo').disabled = false; $('#xgo').textContent = '書き出す'; }
+    };
   }
   if (ui.sel) sheet();
   await draw(false);
