@@ -20,6 +20,23 @@ const texts = [T('寝室', 1000, 1000), T('トイレ', 4400, 2000), T('WC', 4400
 const r = findRooms({ segs, texts }, N);
 assert.equal(r.rooms.length, 2);
 const bed = r.rooms.find(x => x.name === '寝室'); assert.ok(bed); assert.equal(Math.round(bed.area), 12);   // ベッドの中の文字でも部屋の外側を取る・家具は引かない
-const wc = r.rooms.find(x => x.names.includes('トイレ')); assert.ok(wc.multi); assert.equal(Math.round(wc.area), 6);
+const wc = r.rooms.find(x => x.names.includes('トイレ')); assert.deepEqual(wc.names, ['トイレ', 'WC']); assert.equal(wc.multi, false); assert.equal(Math.round(wc.area), 6);   // トイレと WC は同じ部屋の書き方
 assert.deepEqual(r.missing, ['玄関']);
+
+/* 2回目：細い線（0.2mm）の仕切りで、合体した部屋を分ける。分けた輪が元の広さの85%未満なら分けない */
+const W2 = 'PDF_C7_W2';
+const s2 = [
+  L(0, 0, 4000, 0), L(4000, 0, 4000, 3000), L(4000, 3000, 0, 3000), L(0, 3000, 0, 0),                     // 収納と廊下（太い線の外まわり）
+  L(0, 1800, 4000, 1800, W2),                                                                               // 細い線の仕切り
+  L(10000, 0, 16000, 0), L(16000, 0, 16000, 4000), L(16000, 4000, 10000, 4000), L(10000, 4000, 10000, 0),   // リビング・ダイニング（1つの部屋）
+  L(10500, 2500, 12500, 2500, W2), L(12500, 2500, 12500, 3500, W2), L(12500, 3500, 10500, 3500, W2), L(10500, 3500, 10500, 2500, W2),   // 敷物（細い線）
+  L(20000, 0, 21500, 0), L(21500, 0, 21500, 2000), L(21500, 2000, 20000, 2000), L(20000, 2000, 20000, 0),    // 玄関（ぜんぶ細い線）
+].map((x, i) => i >= 14 ? [x[0], x[1], x[2], x[3], W2, false, null] : x);
+const t2 = [T('衣類収納室', 1000, 2300), T('廊下', 1000, 800), T('リビング', 11000, 2900), T('ダイニング', 13000, 1000), T('玄関', 20300, 900)];
+const r2 = findRooms({ segs: s2, texts: t2 }, N);
+const by = n => r2.rooms.find(x => x.names.includes(n));
+assert.equal(Math.round(by('衣類収納室').area * 10) / 10, 4.8); assert.equal(Math.round(by('廊下').area * 10) / 10, 7.2); assert.equal(by('廊下').split, '衣類収納室・廊下');
+assert.equal(by('リビング'), by('ダイニング')); assert.equal(Math.round(by('リビング').area), 24); assert.equal(by('リビング').split, '');
+assert.equal(by('玄関').thin, true); assert.equal(Math.round(by('玄関').area * 10) / 10, 3); assert.deepEqual(r2.missing, []);
+assert.equal(isRoomName('温泉排'), false);
 console.log('rooms ok');

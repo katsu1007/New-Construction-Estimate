@@ -414,8 +414,8 @@ async function planView(el) {
     const sh = $('#sheet'); ui.sel = null; sh.hidden = false;
     if (!rooms) { sh.innerHTML = '<b>部屋を探せませんでした</b><div class="row"><button id="rclose" class="ghost">閉じる</button></div>'; $('#rclose').onclick = () => { sh.hidden = true; }; return; }
     const sum = rooms.rooms.reduce((a, r) => a + r.area, 0);
-    sh.innerHTML = `<b>部屋 ${rooms.rooms.length} 室（試し）</b><small>壁の太い線で囲まれた所に、部屋名の文字を合わせました。家具は広さから引いていません。</small>
-      <ol class="rlist">${rooms.rooms.map(r => `<li>${esc(r.name)}　${fmt(r.area)}㎡${r.multi ? '<span class="warn">（名前が2つ以上：仕切りが読めていないかもしれません）</span>' : ''}</li>`).join('')}</ol>
+    sh.innerHTML = `<b>部屋 ${rooms.rooms.length} 室（試し）</b><small>壁の太い線で囲まれた所に、部屋名の文字を合わせました。見つからない部屋は、そのまわりだけ細い線も使って探しました。家具は広さから引いていません。</small>
+      <ol class="rlist">${rooms.rooms.map(r => `<li>${esc(r.name)}　${fmt(r.area)}㎡${r.multi ? '<span class="warn">（名前が2つ以上：仕切りが読めていないかもしれません）</span>' : ''}${r.split ? `<span class="warn">（「${esc(r.split)}」を細い線で分けました）</span>` : r.thin ? '<span class="warn">（細い線で囲まれた所です。確かめてください）</span>' : ''}</li>`).join('')}</ol>
       <div class="note">合計 ${fmt(sum)}㎡${rooms.missing.length ? `／区画が見つからない部屋名：${rooms.missing.map(esc).join('・')}` : ''}${rooms.unnamed ? `／名前の無い区画 ${rooms.unnamed} 個（部屋かどうか分かりません）` : ''}</div>
       <div class="row"><button id="rclose" class="ghost">閉じる</button></div>`;
     $('#rclose').onclick = () => { sh.hidden = true; };
