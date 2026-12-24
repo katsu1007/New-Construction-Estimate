@@ -39,4 +39,17 @@ assert.equal(Math.round(by('衣類収納室').area * 10) / 10, 4.8); assert.equa
 assert.equal(by('リビング'), by('ダイニング')); assert.equal(Math.round(by('リビング').area), 24); assert.equal(by('リビング').split, '');
 assert.equal(by('玄関').thin, true); assert.equal(Math.round(by('玄関').area * 10) / 10, 3); assert.deepEqual(r2.missing, []);
 assert.equal(isRoomName('温泉排'), false);
+
+/* 洗面化粧台とトイレ（仕上表で別の行）：細長い箱で描いた仕切りが壁に届いていない（0.9m 手前）。PS は部屋に入れない（かつ 2026-12-24） */
+const B2 = (x0, y0, x1, y1) => [L(x0, y0, x1, y0, W2), L(x1, y0, x1, y1, W2), L(x1, y1, x0, y1, W2), L(x0, y1, x0, y0, W2)];
+const s3 = [L(0, 0, 3000, 0), L(3000, 0, 3000, 3000), L(3000, 3000, 0, 3000), L(0, 3000, 0, 0), ...B2(900, 1800, 3000, 1815), ...B2(0, 0, 700, 1200)];
+const t3 = [T('洗面化粧台', 1200, 2400), T('トイレ', 1800, 900), T('WC', 1800, 500), T('PS', 200, 500)];
+const r3 = findRooms({ segs: s3, texts: t3 }, N);
+const v3 = r3.rooms.find(x => x.names.includes('洗面化粧台')), w3 = r3.rooms.find(x => x.names.includes('トイレ'));
+assert.ok(v3 && w3 && v3 !== w3); assert.equal(r3.rooms.length, 2);
+assert.equal(Math.round(v3.area * 100) / 100, 3.56); assert.equal(Math.round(w3.area * 100) / 100, 4.56);   // トイレは PS（0.84㎡）を引いた広さ
+assert.deepEqual(w3.names, ['トイレ', 'WC']); assert.ok(w3.split.includes('洗面化粧台'));
+/* 伸ばして閉じるのは器具の名前の区画を分ける時だけ：部屋名2つで仕切りが届いていない時は分けない */
+const r4 = findRooms({ segs: s3.slice(0, 8), texts: [T('寝室', 1200, 2400), T('居間', 1800, 900)] }, N);
+assert.equal(r4.rooms.length, 1); assert.equal(r4.rooms[0].name.split('・').length, 2);
 console.log('rooms ok');
