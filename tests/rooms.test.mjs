@@ -52,4 +52,9 @@ assert.deepEqual(w3.names, ['トイレ', 'WC']); assert.ok(w3.split.includes('�
 /* 伸ばして閉じるのは器具の名前の区画を分ける時だけ：部屋名2つで仕切りが届いていない時は分けない */
 const r4 = findRooms({ segs: s3.slice(0, 8), texts: [T('寝室', 1200, 2400), T('居間', 1800, 900)] }, N);
 assert.equal(r4.rooms.length, 1); assert.equal(r4.rooms[0].name.split('・').length, 2);
+assert.deepEqual(v3.mixed, []); assert.deepEqual(w3.mixed, []);                                     // 分けられた時は注意を出さない
+/* 分けられなかった時は、部屋の中に残った洗面化粧台・PS の文字で注意を出す（むぎの提案・2026-12-24）。仕切りが壁から 2m 離れていて伸ばしても届かない */
+const s5 = [L(0, 0, 3000, 0), L(3000, 0, 3000, 3000), L(3000, 3000, 0, 3000), L(0, 3000, 0, 0), ...B2(2000, 1800, 3000, 1815)];
+const r5 = findRooms({ segs: s5, texts: [T('洗面化粧台', 1200, 2400), T('トイレ', 1800, 900), T('PS', 200, 500)] }, N);
+assert.equal(r5.rooms.length, 1); assert.deepEqual(r5.rooms[0].mixed, ['洗面化粧台', 'PS']); assert.equal(r5.rooms[0].name, 'トイレ');
 console.log('rooms ok');
