@@ -300,7 +300,7 @@ async function planView(el) {
     const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
     let roomSvg = '';
     if (ui.rooms && rooms) roomSvg = rooms.rooms.map(r => { const c = r.poly.reduce((a, p) => [a[0] + p[0] / r.poly.length, a[1] + p[1] / r.poly.length], [0, 0]);
-      return `<g class="room${r.multi ? ' multi' : ''}"><path d="${path(r.poly)}Z" style="fill:hsla(${(r.no * 67) % 360},70%,55%,.28)"/>
+      return `<g class="room${r.multi || (r.mixed && r.mixed.length) ? ' multi' : ''}"><path d="${path(r.poly)}Z" style="fill:hsla(${(r.no * 67) % 360},70%,55%,.28)"/>
         <text transform="${up(c[0], c[1])}" font-size="${12 * u}">${r.no}. ${esc(r.name)}</text><text transform="${up(c[0], c[1])}" font-size="${11 * u}" dy="${14 * u}">${fmt(r.area)}㎡</text></g>`; }).join('');
     ov.innerHTML = `<g transform="matrix(${T.join(',')})">${roomSvg}<g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
   }
@@ -415,7 +415,7 @@ async function planView(el) {
     if (!rooms) { sh.innerHTML = '<b>部屋を探せませんでした</b><div class="row"><button id="rclose" class="ghost">閉じる</button></div>'; $('#rclose').onclick = () => { sh.hidden = true; }; return; }
     const sum = rooms.rooms.reduce((a, r) => a + r.area, 0);
     sh.innerHTML = `<b>部屋 ${rooms.rooms.length} 室（試し）</b><small>壁の太い線で囲まれた所に、部屋名の文字を合わせました。見つからない部屋は、そのまわりだけ細い線も使って探しました。家具は広さから引いていません。</small>
-      <ol class="rlist">${rooms.rooms.map(r => `<li>${esc(r.name)}　${fmt(r.area)}㎡${r.multi ? '<span class="warn">（名前が2つ以上：仕切りが読めていないかもしれません）</span>' : ''}${r.split ? `<span class="warn">（「${esc(r.split)}」を${r.closed ? '、壁に届いていない仕切りを伸ばして分けました。PS は入れていません' : '細い線で分けました'}）</span>` : r.thin ? '<span class="warn">（細い線で囲まれた所です。確かめてください）</span>' : ''}</li>`).join('')}</ol>
+      <ol class="rlist">${rooms.rooms.map(r => `<li>${esc(r.name)}　${fmt(r.area)}㎡${r.multi ? '<span class="warn">（名前が2つ以上：仕切りが読めていないかもしれません）</span>' : ''}${r.split ? `<span class="warn">（「${esc(r.split)}」を${r.closed ? '、壁に届いていない仕切りを伸ばして分けました。PS は入れていません' : '細い線で分けました'}）</span>` : r.thin ? '<span class="warn">（細い線で囲まれた所です。確かめてください）</span>' : ''}${r.mixed && r.mixed.length ? `<span class="warn">（部屋の中に「${esc(r.mixed.join('・'))}」の文字があります。分けられていないかもしれません。確かめてください）</span>` : ''}</li>`).join('')}</ol>
       <div class="note">合計 ${fmt(sum)}㎡${rooms.missing.length ? `／区画が見つからない部屋名：${rooms.missing.map(esc).join('・')}` : ''}${rooms.unnamed ? `／名前の無い区画 ${rooms.unnamed} 個（部屋かどうか分かりません）` : ''}</div>
       <div class="row"><button id="rclose" class="ghost">閉じる</button></div>`;
     $('#rclose').onclick = () => { sh.hidden = true; };

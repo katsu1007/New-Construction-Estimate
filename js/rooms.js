@@ -142,8 +142,10 @@ export function findRooms(v, N, { minArea = 0.3, maxNames = 4, near = 5, minRoom
   });
   /* 名前の無い区画（部屋に入っていない、2㎡以上の輪）。部屋かどうか分からないので数えるだけ */
   const unnamed = F.filter(f => f.outer >= 2 && !rooms.some(r => r.f === f || pipPt(centroidOf(f.poly), r.f.poly)) && !namesIn(f).length).length;
+  /* 部屋の中に残った洗面化粧台・PS の文字（分けられなかった合体。むぎの提案・かつ「ええで」2026-12-24）。注意を出すだけで、広さは変えない */
+  const mixedIn = r => [...new Set(AR.concat(SH).filter(u => !r.names.includes(u.t) && pipPt([u.x, u.y], r.f.poly)).map(u => u.t))];
   return {
-    rooms: rooms.map((r, j) => ({ no: j + 1, name: r.names.join('・'), names: r.names, area: Math.round(r.f.outer * 100) / 100, poly: r.f.poly.map(p => [p[0] / k, p[1] / k]), multi: r.names.filter(n => !(SAME_WC.test(n) && r.names.some(m => m !== n && /トイレ|便所|化粧室/.test(m)))).length > 1, thin: !!r.f.thin, split: r.split || '', closed: !!r.closed })),
+    rooms: rooms.map((r, j) => ({ mixed: mixedIn(r), no: j + 1, name: r.names.join('・'), names: r.names, area: Math.round(r.f.outer * 100) / 100, poly: r.f.poly.map(p => [p[0] / k, p[1] / k]), multi: r.names.filter(n => !(SAME_WC.test(n) && r.names.some(m => m !== n && /トイレ|便所|化粧室/.test(m)))).length > 1, thin: !!r.f.thin, split: r.split || '', closed: !!r.closed })),
     missing: [...new Set(T.filter(u => !rooms.some(r => pipPt([u.x, u.y], r.f.poly))).map(u => u.t))],
     unnamed, wallLines: segs.length, faces: F.length, ms: Date.now() - t0,
   };
