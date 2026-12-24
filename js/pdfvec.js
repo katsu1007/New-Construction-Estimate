@@ -120,12 +120,13 @@ export async function pdfVectors(file, page = 1) {
       /* 線の種類＝色・線の太さ（用紙で 0.1mm ごと）・点線。PDF にはレイヤーが無いので、これで線のまとまりを分ける */
       const w = Math.round(Math.max(g.lw * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), 0) * PT_MM * 10);
       const ly = filled ? 'PDF_FILL' : `PDF_C${g.col}_W${w}${g.dash ? '_DASH' : ''}`;
-      out.forEach(s => segs.push([...s, ly, g.dash, filled ? (g.fill || '#000000') : null])); ar.forEach(c => arcs.push({ ...c, ly, dash: g.dash }));   // 7番目＝塗りの色
+      const wmm = Math.round(Math.max(g.lw * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), 0) * PT_MM * 1000) / 1000;   // 8番目＝線の太さ（用紙で mm、丸めない）
+      out.forEach(s => segs.push([...s, ly, g.dash, filled ? (g.fill || '#000000') : null, wmm])); ar.forEach(c => arcs.push({ ...c, ly, dash: g.dash }));   // 7番目＝塗りの色
     }
   }
   /* 紙の外の線は捨てる（切り抜きで見えない所まで描いてある PDF がある。見えない線で区画ができないように・2026-12-22）。紙の縁をまたぐ線は縁で切る */
   const pw = vp.width, ph = vp.height, inside = [];
-  segs.forEach(s => { const c = clipSeg(s[0], s[1], s[2], s[3], pw, ph); if (c) inside.push([...c, s[4], s[5], s[6]]); });
+  segs.forEach(s => { const c = clipSeg(s[0], s[1], s[2], s[3], pw, ph); if (c) inside.push([...c, s[4], s[5], s[6], s[7]]); });
   segs.length = 0; segs.push(...inside);
   for (let k = arcs.length - 1; k >= 0; k--) { const c = arcs[k]; if (c.x + c.r < 0 || c.x - c.r > pw || c.y + c.r < 0 || c.y - c.r > ph) arcs.splice(k, 1); }
   const tc = await pg.getTextContent();

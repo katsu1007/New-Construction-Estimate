@@ -71,9 +71,9 @@ export function closeGaps(segs, { maxGap = 1.3, eps = 0.02, minLen = 0.3, rounds
 }
 
 /* v：pdfVectors の結果、N：縮尺。戻り値の形・点は PDF のポイント（y は上向き）、広さは㎡ */
-export function findRooms(v, N, { minArea = 0.3, maxNames = 4, near = 5, minRoom = 1, maxRoom = 40, cover = 0.85 } = {}) {
+export function findRooms(v, N, { minArea = 0.3, maxNames = 4, near = 5, minRoom = 1, maxRoom = 40, cover = 0.85, wall = isWallLine, thin = isThinLine } = {}) {
   const t0 = Date.now(), k = PT_MM * N / 1000;
-  const segs = (v.segs || []).filter(isWallLine).map(s => [s[0] * k, s[1] * k, s[2] * k, s[3] * k]);
+  const segs = (v.segs || []).filter(wall).map(s => [s[0] * k, s[1] * k, s[2] * k, s[3] * k]);
   const F = polygonizeFaces(segs).filter(f => f.area >= minArea).map((f, i) => ({ i, poly: f.poly, outer: Math.abs(shoe(f.poly)) }));
   const at = t => {          // 文字の真ん中あたり（文字の置き場所は左下なので、高さの半分・字数の半分ずらす）
     const h = (t.h || 2.5 / PT_MM) * k, a = (t.ang || 0) * Math.PI / 180, w = String(t.t).length * h * 0.5;
@@ -98,7 +98,7 @@ export function findRooms(v, N, { minArea = 0.3, maxNames = 4, near = 5, minRoom
   /* 2回目：細い線（0.2mm 以上の実線）も使って、その周りだけ探し直す（2026-12-23、むぎの測定で分かった漏れ・合体の直し）。
    * 仕切り・玄関の框・小さい部屋の壁が細い線で描いてある図面があるため。全体に細い線を使うと床の目地・家具で細かく割れるので、
    * 合体した部屋の中と、取れなかった部屋名のまわり（near m 四方）だけにする */
-  const thinSegs = (v.segs || []).filter(isThinLine).map(s => [s[0] * k, s[1] * k, s[2] * k, s[3] * k]);
+  const thinSegs = (v.segs || []).filter(thin).map(s => [s[0] * k, s[1] * k, s[2] * k, s[3] * k]);
   const local = (x0, y0, x1, y1, gap = 0) => {
     const ss = thinSegs.filter(s => Math.max(s[0], s[2]) > x0 && Math.min(s[0], s[2]) < x1 && Math.max(s[1], s[3]) > y0 && Math.min(s[1], s[3]) < y1);
     return polygonizeFaces(gap ? ss.concat(closeGaps(ss, { maxGap: gap })) : ss).map(f => ({ poly: f.poly, outer: Math.abs(shoe(f.poly)), thin: true }));
