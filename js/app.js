@@ -7,6 +7,7 @@ import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
+import { findSame, keepChoices } from './samefile.js';
 import { priceList, PRICE_CATS, BASE_PRICES, SYS_PIPE, bodyFor, estimate, priceCsvRows, priceCsvImport, parseCsv } from './prices.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -28,7 +29,7 @@ const yen = v => (Math.round(v) || 0).toLocaleString('ja-JP');
 const csvText = rows => '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
 function download(text, name, type = 'text/csv') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
 
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), Math.max(2600, msg.length * 90)); }
 
 /* ---------- 画面の切り替え ---------- */
 async function route() {
@@ -140,13 +141,27 @@ function filesView(el) {
     ${files.length ? '' : '<p class="note">お客さんの図面は、この端末の中だけに保存します。どこにも送りません。</p>'}</section>`;
   $('#fin').onchange = async e => {
     const list = [...e.target.files]; if (!list.length) return;
-    $('#busy').hidden = false;
+    $('#busy').hidden = false; const msgs = [];
     for (const file of list) {
+      const same = await findSame(P.files, file, file.name, getFile);
+      if (same && same.how === 'same') { msgs.push(`「${file.name}」は、同じ図面がもう入っているので入れませんでした`); continue; }
+      if (same && confirm(`「${same.file.name}」は、もう入っています。新しい図面に入れ替えますか？\n\nOK：入れ替えます。平面図の印と寸法は残ります。器具表は読み直すので、手で直した数と足した行は消えます。\nキャンセル：両方入れます（器具と配管は2枚分を数えます）。`)) {
+        /* 新しい図面を読めてから入れ替える（読めなければ、前の図面をそのまま残す） */
+        const old = same.file, rec = { ...old, name: file.name }, before = P.equip.filter(r => r.fileId === old.id);
+        try {
+          await analyze(rec, file); await putFile(old.id, file);
+          if (rec.kind === 'eq') P.equip = [...P.equip.filter(r => r.fileId !== old.id), ...keepChoices(P.equip.filter(r => r.fileId === old.id), before)];
+          if (rec.kind === 'plan' && /^手で/.test(old.nFrom || '')) { rec.N = old.N; rec.nFrom = old.nFrom; }
+          P.files[P.files.indexOf(old)] = rec; [docs, vecs, idxs, roomsCache].forEach(m => m.clear());     // 前の図面の絵と線を忘れる
+          msgs.push(rec.kind === 'plan' ? `「${file.name}」に入れ替えました。③平面図で印の場所を確かめてください` : `「${file.name}」に入れ替えました`);
+        } catch (err) { console.error(err); P.equip = [...P.equip.filter(r => r.fileId !== old.id), ...before]; msgs.push(`${file.name} を読めませんでした。前の図面のままです`); }
+        continue;
+      }
       const rec = { id: uid(), name: file.name };
       try { await putFile(rec.id, file); await analyze(rec, file); P.files.push(rec); }
-      catch (err) { console.error(err); await delFile(rec.id); toast(`${file.name} を読めませんでした`); }
+      catch (err) { console.error(err); await delFile(rec.id); msgs.push(`${file.name} を読めませんでした`); }
     }
-    await save(); filesView(el);
+    await save(); filesView(el); if (msgs.length) toast(msgs.join('。'));
   };
   el.querySelectorAll('.flist li').forEach(li => {
     const f = P.files.find(x => x.id === li.dataset.id);
