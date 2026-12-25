@@ -7,6 +7,7 @@ import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
+import { ringPath, tally } from './redpen.js';
 import { findSame, keepChoices } from './samefile.js';
 import { priceList, PRICE_CATS, BASE_PRICES, SYS_PIPE, bodyFor, estimate, priceCsvRows, priceCsvImport, parseCsv } from './prices.js';
 
@@ -14,7 +15,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (v, d = 1) => (v == null || !isFinite(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toFixed(d));
 const app = $('#app');
-const TABS = [['files', '①図面'], ['equip', '②器具表'], ['plan', '③平面図'], ['sum', '④集計']];
+const TABS = [['files', '図面', '①'], ['equip', '器具表', '②'], ['plan', '平面図', '③'], ['sum', '集計', '④']];
 
 let P = null;                 // 開いている案件
 let saving = Promise.resolve();
@@ -39,8 +40,8 @@ async function route() {
   if (!P || P.id !== m[1]) { P = await getProject(m[1]); ui.planFile = null; ui.sel = null; }
   if (!P) { location.hash = '#/'; return; }
   const tab = TABS.some(t => t[0] === m[2]) ? m[2] : 'files';
-  app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">‹</a><input id="pname" value="${esc(P.name)}" aria-label="案件の名前"></header>
-    <nav class="tabs">${TABS.map(([k, n]) => `<a href="#/p/${P.id}/${k}" class="${k === tab ? 'on' : ''}">${n}</a>`).join('')}</nav><main id="main"></main>`;
+  app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">一覧</a><input id="pname" value="${esc(P.name)}" aria-label="案件の名前"></header>
+    <nav class="tabs">${TABS.map(([k, n, no]) => `<a href="#/p/${P.id}/${k}" class="${k === tab ? 'on' : ''}"><i>${no}</i>${n}</a>`).join('')}</nav><main id="main"></main>`;
   $('#pname').onchange = e => { P.name = e.target.value.trim() || '名前のない案件'; save(); };
   ({ files: filesView, equip: equipView, plan: planView, sum: sumView })[tab]($('#main'));
 }
@@ -57,7 +58,7 @@ function pricesView() {
       <td><input data-k="price" type="number" min="0" step="1" value="${p.price || 0}" class="yen" aria-label="単価"></td>
       <td class="src">${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.src || '')}</a>` : esc(p.src || '')}${p.asOf ? `<small>${esc(p.asOf)}</small>` : ''}</td>
       <td>${p.added ? '<button class="ghost" data-act="del" aria-label="この品目を消す">×</button>' : p.changed ? '<button class="ghost" data-act="reset">戻す</button>' : ''}</td></tr>`;
-  app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">‹</a><h1>単価表</h1></header><main class="pad">
+  app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">一覧</a><h1>単価表</h1></header><main class="pad">
     <p class="note">値段は税抜の目安です。会社の値段に変えてください。変えた値段はこの端末に保存し、すべての案件の見積もりに使います。ほかの端末や会社の人には「CSV に書き出す」で渡し、受け取った側は「CSV を読み込む」で入れてください。</p>
     <p class="note">主な器具・取付・管は、Web の通販や工事店の料金表の値段を集めた平均です（税抜にしています。出どころに件数と幅）。配管の手間（1m）など Web で見つからなかった物は、前の水道概算の目安（出どころ「カクジェネの単価」）のままです。値段が 0 の品目は、会社の値段を入れてください。</p>
     <div class="hrow"><button id="pcsv">CSV に書き出す</button><label class="btn">CSV を読み込む<input type="file" id="pin" accept=".csv,text/csv" hidden></label><button id="preset" class="ghost">全部最初に戻す</button></div>
@@ -93,12 +94,38 @@ function pricesView() {
 }
 
 /* ---------- 案件の一覧 ---------- */
+/* 案件に置いた器具の印を、種類ごとに数える */
+const countMarks = p => { const c = {}; (p.files || []).filter(f => f.kind === 'plan').forEach(f => ((p.marks || {})[f.id] || []).forEach(m => { if (KINDS[m.type]) c[m.type] = (c[m.type] || 0) + 1; })); return c; };
+/* 平面図の1枚目に、置いた印の赤丸を重ねて出す */
+async function paintSheet(box, p, big) {
+  const f = (p.files || []).find(x => x.kind === 'plan'); if (!f) return;
+  try {
+    const page = await pdfPage(f.id), vp = page.getViewport({ scale: 1 });
+    if (!box.isConnected) return;
+    const w = box.clientWidth, s = big ? w / vp.width : Math.min(w / vp.width, box.clientHeight / vp.height), dpr = Math.min(3, window.devicePixelRatio || 1);
+    const cv = document.createElement('canvas'); cv.width = Math.round(vp.width * s * dpr); cv.height = Math.round(vp.height * s * dpr); cv.style.width = vp.width * s + 'px';
+    await page.render({ canvasContext: cv.getContext('2d'), viewport: page.getViewport({ scale: s * dpr }) }).promise;
+    if (!box.isConnected) return;
+    const R = (big ? 11 : 4.5) / s, ms = ((p.marks || {})[f.id] || []).filter(m => KINDS[m.type]);
+    const rings = ms.map((m, i) => { const [x, y] = vp.convertToViewportPoint(m.x, m.y); return `<path transform="translate(${x.toFixed(1)},${y.toFixed(1)})" d="${ringPath(R, i)}"/>`; }).join('');
+    box.innerHTML = ''; box.append(cv); box.insertAdjacentHTML('beforeend', `<svg viewBox="0 0 ${vp.width} ${vp.height}" class="rings" aria-hidden="true">${rings}</svg>`);
+  } catch (e) { console.warn('図面の絵を出せませんでした', e); }
+}
+
 async function home() {
-  const list = await listProjects();
-  app.innerHTML = `<header class="bar"><h1>新築の水道の見積もり</h1></header><main class="pad">
-    <div class="hrow"><button id="newp" class="primary">＋ 新しい案件</button><a href="#/prices" class="btn">単価表</a></div>
-    <ul class="plist">${list.map(p => `<li><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${new Date(p.updated || 0).toLocaleDateString('ja-JP')}・図面${(p.files || []).length}枚</small><button data-del="${p.id}" class="ghost">消す</button></li>`).join('') || '<li class="empty">まだ案件がありません。「新しい案件」から始めてください。</li>'}</ul>
+  const list = await listProjects(), top = list[0], rest = list.slice(1);
+  const day = p => new Date(p.updated || 0).toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' }), n = p => (p.files || []).length;
+  const hasPlan = p => (p.files || []).some(f => f.kind === 'plan');
+  const cnt = top ? Object.entries(countMarks(top)) : [];
+  app.innerHTML = `<header class="bar"><h1>新築の水道</h1><a href="#/prices">単価表</a></header><main class="home">
+    ${top ? `<section class="now"><a class="paper${hasPlan(top) ? '' : ' none'}" href="#/p/${top.id}/${hasPlan(top) ? 'plan' : 'files'}" id="hero">${hasPlan(top) ? '' : '平面図はまだ入っていません'}</a>
+      <div class="nowt"><small>前回の続き</small><h2><a href="#/p/${top.id}/files">${esc(top.name)}</a></h2>
+      ${cnt.length ? `<dl class="picks">${cnt.map(([k, c]) => `<div><dt>${KINDS[k].name}</dt><dd>${tally(c)}<b>${c}</b></dd></div>`).join('')}</dl>` : `<p class="note">${hasPlan(top) ? '③平面図 で器具をタップすると、赤丸を付けて数えます。' : '①図面 で平面図と衛生器具表の PDF を入れてください。'}</p>`}
+      <div class="acts"><a class="go" href="#/p/${top.id}/files">続きを開く</a><button data-del="${top.id}" class="ghost">消す</button></div></div></section>` : `<section class="first"><svg viewBox="-60 -34 120 68" aria-hidden="true"><path class="k" d="M-30 -14h16v8h-16zM-22 -6c-9 0 -9 20 0 20s9 -20 0 -20M12 -12h30v22h-30zM27 -6c-8 0 -10 11 0 11s8 -11 0 -11"/><path class="p" d="${ringPath(20, 3)}" transform="translate(-22,1)"/><path class="p" d="${ringPath(21, 8)}" transform="translate(27,0)"/></svg><h2>図面の器具に赤丸を付けて、数えます</h2><p class="note">平面図と衛生器具表の PDF を入れてください。</p></section>`}
+    <button id="newp" class="new">新しい案件</button>
+    ${rest.length ? `<h2 class="lh">ほかの案件</h2><ul class="plist">${rest.map(p => { const c = Object.values(countMarks(p)).reduce((a, b) => a + b, 0); return `<li><a class="mini" href="#/p/${p.id}/files" data-mini="${p.id}" tabindex="-1" aria-hidden="true"></a><div><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${day(p)}・図面${n(p)}枚${c ? `・器具${c}` : ''}</small></div><button data-del="${p.id}" class="ghost">消す</button></li>`; }).join('')}</ul>` : ''}
     <p class="note">図面は、この端末の中だけに保存します。</p></main>`;
+  (async () => { if (top && hasPlan(top)) await paintSheet($('#hero'), top, true); for (const el of app.querySelectorAll('[data-mini]')) { if (!el.isConnected) return; const p = rest.find(x => x.id === el.dataset.mini); if (p && rest.indexOf(p) < 8) await paintSheet(el, p, false); } })();
   $('#newp').onclick = async () => { const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, dims: {}, materials: {}, created: Date.now() }; await putProject(p); location.hash = `#/p/${p.id}/files`; };
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { const p = list.find(x => x.id === b.dataset.del); if (p && confirm(`「${p.name}」を消しますか？元に戻せません。`)) { await delProject(p); home(); } });
 }
@@ -310,7 +337,7 @@ async function planView(el) {
     const dots = marks().map(m => {
       const fx = !!KINDS[m.type], R = (fx ? 11 : 10) * u, cls = fx ? 'mk-fx' : `mk-${m.type}`, sel = ui.sel === m.id ? ' sel' : '';
       const label = fx ? String(++n) : m.type === 'ps' ? 'PS' : '水';
-      return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle r="${R}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(label.length > 1 ? 9 : 12) * u}" dy="${4 * u}">${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
+      return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
     }).join('');
     const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
     let roomSvg = '';
@@ -491,7 +518,7 @@ function sumView(el) {
       ${equip.map(r => `<tr><td>${esc(jaPart(r.loc))}</td><td>${esc(jaPart(r.item))}</td><td>${esc(jaPart(r.maker))} ${esc(r.code)}</td><td>${isOnsen(r) ? '温泉' : ''}</td><td class="n">${r.qty}</td><td class="n">${r.rooms}</td><td class="n"><b>${r.total}</b></td></tr>`).join('')}
     </tbody></table></div>` : '<p class="note">まだありません。①図面 で衛生器具表の PDF を入れるか、②器具表 で手で足してください。</p>'}
     ${Object.keys(cmp).length ? `<h2>器具表と平面図の数の比べ</h2><div class="tw"><table class="sum"><thead><tr><th>種類</th><th>器具表</th><th>平面図の印</th><th></th></tr></thead><tbody>
-      ${Object.entries(cmp).map(([k, c]) => `<tr><td>${KINDS[k].name}</td><td class="n">${anyEq ? c.eq : '—'}</td><td class="n">${c.plan}</td><td>${anyEq && c.eq !== c.plan ? '<span class="warn">合っていません</span>' : ''}</td></tr>`).join('')}
+      ${Object.entries(cmp).map(([k, c]) => `<tr><td>${KINDS[k].name}</td><td class="n">${anyEq ? c.eq : '—'}</td><td class="n">${tally(c.plan, 3)}${c.plan}</td><td>${anyEq && c.eq !== c.plan ? '<span class="warn">合っていません</span>' : ''}</td></tr>`).join('')}
     </tbody></table></div><p class="note">器具表の数は「1部屋の数 × 部屋の数」、平面図は入れた平面図すべての印の数です。平面図が全部の部屋の分そろっていない時は合いません。</p>` : ''}
 
     <h2>配管の目安（平面図から）</h2>
