@@ -14,12 +14,10 @@ try {
   /* 日本語の字（中に字の形を持たない PDF）が読めるか。対応表（cmaps）をアプリの中から読めているかも、これで分かる */
   const body = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>', '<</Length 45>>stream\nBT /F 20 Tf 20 40 Td <95BD96CA907D> Tj ET     \nendstream', '<</Type/Font/Subtype/Type0/BaseFont/MS-Gothic/Encoding/90ms-RKSJ-H/DescendantFonts[6 0 R]>>', '<</Type/Font/Subtype/CIDFontType2/BaseFont/MS-Gothic/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/DW 1000>>'];
   const raw = '%PDF-1.4\n' + body.map((b, i) => `${i + 1} 0 obj\n${b}\nendobj\n`).join('') + 'trailer<</Root 1 0 R/Size 7>>\n%%EOF';
-  const base = new URL('./vendor/pdfjs/', location.href).href, lib = window.pdfjsLib || (window.pdfjsLib = await import(base + 'pdf.min.mjs')), V = await import('./js/pdfvec.js');
-  const words = async () => { const doc = await lib.getDocument({ data: new TextEncoder().encode(raw), cMapUrl: base + 'cmaps/', cMapPacked: true }).promise; return (await (await doc.getPage(1)).getTextContent()).items.map(x => x.str).join(''); };
+  const base = new URL('./vendor/pdfjs/', location.href).href, V = await import('./js/pdfvec.js');
+  const words = async () => { const { lib } = await V.pdfLib(), doc = await lib.getDocument({ data: new TextEncoder().encode(raw), cMapUrl: base + 'cmaps/', cMapPacked: true }).promise; return (await (await doc.getPage(1)).getTextContent()).items.map(x => x.str).join(''); };
   const race = p => Promise.race([p.catch(e => '失敗：' + e.message), wait(40000).then(() => '40秒待っても返ってこない')]);
-  lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
-  if (!before.length) o.裏のスレッドで読む = await race(words());
-  await V.pdfWorker(lib, base); o.アプリの読み方で読む = await race(words());
+  o.日本語のPDFの字 = await race(words());
   (await until(() => document.querySelector('#newp'))).click();
   const inp = await until(() => document.querySelector('#fin')), t = new DataTransfer(); t.items.add(file);
   Object.defineProperty(inp, 'files', { value: t.files, configurable: true }); inp.dispatchEvent(new Event('change'));
