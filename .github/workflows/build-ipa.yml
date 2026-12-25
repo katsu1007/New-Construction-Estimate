@@ -15,7 +15,9 @@ jobs:
       - name: Gather files
         run: |
           sh ios/pack.sh "$RUNNER_TEMP/app"
-          which xcodegen || brew install xcodegen
+          # brew で入れると10分近くかかるので、出来上がった物を取ってくる
+          curl -fsSL -o "$RUNNER_TEMP/x.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/x.zip" -d "$RUNNER_TEMP/x"; echo "$RUNNER_TEMP/x/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Build
         run: |
           cd "$RUNNER_TEMP/app"
