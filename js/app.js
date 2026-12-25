@@ -28,7 +28,13 @@ const loadPrices = () => { try { return JSON.parse(localStorage.getItem(PKEY)) |
 const savePrices = v => localStorage.setItem(PKEY, JSON.stringify(v));
 const yen = v => (Math.round(v) || 0).toLocaleString('ja-JP');
 const csvText = rows => '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
-function download(text, name, type = 'text/csv') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+/* iPhone アプリの中では、ダウンロードも共有もページからはできないので、アプリに渡して共有の画面を出してもらう */
+const appShare = () => window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.share;
+async function shareInApp(blob, name) {
+  const url = await new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ng(r.error); r.readAsDataURL(blob); });
+  appShare().postMessage({ name, b64: url.slice(url.indexOf(',') + 1) });
+}
+function download(text, name, type = 'text/csv') { if (appShare()) { shareInApp(new Blob([text], { type }), name); return; } const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
 
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), Math.max(2600, msg.length * 90)); }
 
@@ -480,7 +486,8 @@ async function planView(el) {
         const bytes = new Uint8Array(await (await getFile(f.id)).arrayBuffer());
         const out = await planPdf(bytes, { dims: dims(), marks: marks(), rows: pipeRuns(marks(), f.N).rows, N: f.N, opt: { marks: $('#xm').checked, pipes: $('#xl').checked } });
         const name = `${P.name}_${f.name.replace(/\.pdf$/i, '')}_寸法入り.pdf`, file = new File([out], name, { type: 'application/pdf' });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { /* 閉じた */ } }
+        if (appShare()) await shareInApp(file, name);
+        else if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { /* 閉じた */ } }
         else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 8000); }
         sh.hidden = true;
       } catch (err) { console.error(err); toast('PDF を作れませんでした'); $('#xgo').disabled = false; $('#xgo').textContent = '書き出す'; }
