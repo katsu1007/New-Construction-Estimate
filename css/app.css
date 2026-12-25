@@ -159,3 +159,6 @@ table.prices td.src a { color: var(--ink); }
 /* 拡大・部屋・PDF は図面の右下に置いて、上の段は器具の種類を広く使う */
 .modes { flex: 1 1 100%; }
 .zoom { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(env(safe-area-inset-bottom) + 14px); z-index: 4; background: #fff; border: 1.5px solid var(--ink); }
+
+/* 右下のボタンが図面の角に重ならないように、図面の下に余白を付ける（最後まで送ると、角がボタンの上に出る） */
+.pwrap { padding-bottom: calc(env(safe-area-inset-bottom) + 76px); box-sizing: border-box; }

@@ -117,10 +117,12 @@ async function home() {
   const day = p => new Date(p.updated || 0).toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' }), n = p => (p.files || []).length;
   const hasPlan = p => (p.files || []).some(f => f.kind === 'plan');
   const cnt = top ? Object.entries(countMarks(top)) : [];
+  const pl = top ? (top.files || []).filter(f => f.kind === 'plan') : [], other = pl.slice(1).some(f => ((top.marks || {})[f.id] || []).some(m => KINDS[m.type]));   // 絵に出ない平面図にも印がある
   app.innerHTML = `<header class="bar"><h1>新築の水道</h1><a href="#/prices">単価表</a></header><main class="home">
     ${top ? `<section class="now"><a class="paper${hasPlan(top) ? '' : ' none'}" href="#/p/${top.id}/${hasPlan(top) ? 'plan' : 'files'}" id="hero">${hasPlan(top) ? '' : '平面図はまだ入っていません'}</a>
       <div class="nowt"><small>前回の続き</small><h2><a href="#/p/${top.id}/files">${esc(top.name)}</a></h2>
       ${cnt.length ? `<dl class="picks">${cnt.map(([k, c]) => `<div><dt>${KINDS[k].name}</dt><dd>${tally(c)}<b>${c}</b></dd></div>`).join('')}</dl>` : `<p class="note">${hasPlan(top) ? '③平面図 で器具をタップすると、赤丸を付けて数えます。' : '①図面 で平面図と衛生器具表の PDF を入れてください。'}</p>`}
+      ${other ? `<p class="note">図の赤丸は1枚目の平面図の分です。数は、平面図${pl.length}枚の合計です。</p>` : ''}
       <div class="acts"><a class="go" href="#/p/${top.id}/files">続きを開く</a><button data-del="${top.id}" class="ghost">消す</button></div></div></section>` : `<section class="first"><svg viewBox="-60 -34 120 68" aria-hidden="true"><path class="k" d="M-30 -14h16v8h-16zM-22 -6c-9 0 -9 20 0 20s9 -20 0 -20M12 -12h30v22h-30zM27 -6c-8 0 -10 11 0 11s8 -11 0 -11"/><path class="p" d="${ringPath(20, 3)}" transform="translate(-22,1)"/><path class="p" d="${ringPath(21, 8)}" transform="translate(27,0)"/></svg><h2>図面の器具に赤丸を付けて、数えます</h2><p class="note">平面図と衛生器具表の PDF を入れてください。</p></section>`}
     <button id="newp" class="new">新しい案件</button>
     ${rest.length ? `<h2 class="lh">ほかの案件</h2><ul class="plist">${rest.map(p => { const c = Object.values(countMarks(p)).reduce((a, b) => a + b, 0); return `<li><a class="mini" href="#/p/${p.id}/files" data-mini="${p.id}" tabindex="-1" aria-hidden="true"></a><div><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${day(p)}・図面${n(p)}枚${c ? `・器具${c}` : ''}</small></div><button data-del="${p.id}" class="ghost">消す</button></li>`; }).join('')}</ul>` : ''}
@@ -304,7 +306,8 @@ async function planView(el) {
   let task = null;
   async function draw(keepCenter) {
     const wrap = $('#pwrap'); if (!wrap) return;
-    const cx = keepCenter ? (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(1, wrap.scrollWidth) : 0, cy = keepCenter ? (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(1, wrap.scrollHeight) : 0;
+    const cx = keepCenter ? (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(1, wrap.scrollWidth) : 0, cy = keepCenter ? (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(1, $('#pin').offsetHeight) : 0;
+    wrap.style.height = Math.max(240, window.innerHeight - (wrap.getBoundingClientRect().top + window.scrollY)) + 'px';   // 図面の枠の下の端を、画面の下の端に合わせる
     const cssW = wrap.clientWidth * ui.zoom, s = cssW / W, cssH = H * s;
     const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(14e6 / (cssW * cssH)));   // iPhone の大きさの上限の手前まで
     const cv = $('#cv'); cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px'; cv.width = Math.floor(cssW * dpr); cv.height = Math.floor(cssH * dpr);
