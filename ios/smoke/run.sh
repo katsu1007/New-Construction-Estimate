@@ -9,8 +9,9 @@ xcrun simctl install "$U" "$APP"
 for n in 1 2; do
   D=$(xcrun simctl get_app_container "$U" "$ID" data); rm -f "$D"/tmp/smoke*
   xcrun simctl launch "$U" "$ID"
-  i=0; while [ ! -s "$D/tmp/smoke.json" ] && [ $i -lt 90 ]; do sleep 2; i=$((i+1)); [ $i = 4 ] && xcrun simctl io "$U" screenshot "$OUT/$n-open.png" >/dev/null 2>&1 || true; done
+  i=0; while [ ! -s "$D/tmp/smoke.json" ] && [ $i -lt 200 ]; do sleep 2; i=$((i+1)); [ $i = 4 ] && xcrun simctl io "$U" screenshot "$OUT/$n-open.png" >/dev/null 2>&1 || true; done
   sleep 2; xcrun simctl io "$U" screenshot "$OUT/$n-end.png" >/dev/null 2>&1 || true
   echo "== $n 回目"; cat "$D/tmp/smoke.json"; echo; ls -l "$D/tmp" | grep smoke || true
+  sips -Z 700 -s format jpeg -s formatOptions 45 "$OUT/$n-end.png" --out "$OUT/$n.jpg" >/dev/null && echo "JPG$n:$(base64 < "$OUT/$n.jpg" | tr -d '\n')"
   xcrun simctl terminate "$U" "$ID" || true; sleep 1
 done

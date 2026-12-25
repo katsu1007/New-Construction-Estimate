@@ -1,7 +1,7 @@
 /* 新築の水道の見積もり（試し）— 起動・画面・保存のまとめ役。
  * ①図面（PDF を入れる）→ ②器具表（品番と数）→ ③平面図（器具・PS・給水元の印）→ ④集計（器具の数・配管の目安・材料） */
 import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
-import { pdfVectors, pdfScale, dimScale, PDF_SCALES } from './pdfvec.js';
+import { pdfVectors, pdfScale, dimScale, PDF_SCALES, pdfWorker } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } from './eqlist.js';
 import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
@@ -251,7 +251,7 @@ async function pdfPage(fid) {
     const blob = await getFile(fid);
     const base = new URL('../vendor/pdfjs/', import.meta.url).href;
     const lib = window.pdfjsLib || (window.pdfjsLib = await import(base + 'pdf.min.mjs'));
-    lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+    await pdfWorker(lib, base);
     const doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, cMapUrl: base + 'cmaps/', cMapPacked: true }).promise;
     docs.set(fid, await doc.getPage(1));
   }

@@ -6,10 +6,16 @@
 const PT_MM = 25.4 / 72;                     // PDF の1ポイント＝用紙の mm
 const SCALES = [10, 20, 30, 50, 60, 80, 100, 150, 200, 250, 300, 400, 500, 600, 1000];   // 1/80 はインテリアの展開図キープランなどで使う（2026-12-22）
 
+/* PDF を読む部品は、ふだん裏のスレッドで動く。iPhone アプリの中（kaku://）では裏のスレッドを作れずに止まるので、表で動かす */
+export async function pdfWorker(lib, base) {
+  lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+  if (location.protocol === 'kaku:' && !globalThis.pdfjsWorker) globalThis.pdfjsWorker = await import(base + 'pdf.worker.min.mjs');
+}
+
 async function pdfLib() {
   const base = new URL('../vendor/pdfjs/', import.meta.url).href;
   const lib = window.pdfjsLib || (window.pdfjsLib = await import(base + 'pdf.min.mjs'));
-  lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+  await pdfWorker(lib, base);
   return { lib, base };
 }
 
