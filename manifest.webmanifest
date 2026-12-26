@@ -1,1 +1,2 @@
-{ "name": "新築の水道の見積もり", "short_name": "新築の水道", "start_url": "./index.html", "display": "standalone", "background_color": "#ffffff", "theme_color": "#ffffff", "lang": "ja" }
+{ "name": "新築の水道の見積もり", "short_name": "新築の水道", "start_url": "./index.html", "display": "standalone", "background_color": "#ffffff", "theme_color": "#ffffff", "lang": "ja",
+  "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }, { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" }] }
