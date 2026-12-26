@@ -1,5 +1,5 @@
 /* 画面の部品をこの端末に控えて、電波が無くても開けるようにする。変更したら VERSION を上げる */
-const VERSION = '2026-12-26.1';
+const VERSION = '2026-12-26.2';
 const FILES = ['./', './index.html', './css/app.css', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png', './js/app.js', './js/store.js', './js/pdfvec.js', './js/eqlist.js', './js/takeoff.js', './js/snap.js', './js/dims.js', './js/prices.js', './js/prices-data.js', './js/export.js', './vendor/pdf-lib/pdf-lib.esm.min.js', './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs', './js/rooms.js', './js/polyfaces.js', './js/samefile.js', './js/redpen.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
