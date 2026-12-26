@@ -19,13 +19,19 @@ const TABS = [['files', '図面', '①'], ['equip', '器具表', '②'], ['plan'
 
 let P = null;                 // 開いている案件
 let saving = Promise.resolve();
-const save = () => { if (!P) return saving; const snap = JSON.parse(JSON.stringify(P)); saving = saving.then(() => putProject(snap)); return saving; };
+const gone = new Set();          // 消した案件（図面を読んでいる途中に消した時、後から保存して生き返らせない）
+const reading = new Map();       // 図面を読んでいる途中の案件（id → { p, n }）。途中で開き直しても、同じ物を使う（別の写しにすると、後の保存が前の保存を消す）
+/* 保存。1回失敗しても、次の保存は止めない。失敗は画面に出す */
+const save = (p = P) => { if (!p || gone.has(p.id)) return saving; const snap = JSON.parse(JSON.stringify(p));
+  saving = saving.then(() => (gone.has(snap.id) ? null : putProject(snap))).catch(e => { console.error(e); toast('保存できませんでした。端末の空きを確かめて、もう一度直してください。'); });
+  return saving; };
 const ui = { planFile: null, zoom: 1, mode: 'view', sel: null };
 
 /* 会社の単価（この端末に保存）。CSV で、ほかの端末・会社の人に渡せる */
 const PKEY = 'nce-prices';
 const loadPrices = () => { try { return JSON.parse(localStorage.getItem(PKEY)) || {}; } catch (e) { return {}; } };
-const savePrices = v => localStorage.setItem(PKEY, JSON.stringify(v));
+const savePrices = v => { try { localStorage.setItem(PKEY, JSON.stringify(v)); } catch (e) { console.error(e); toast('単価表を保存できませんでした。端末の空きを確かめてください。'); } };
+const ymd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;   // この端末の日付（toISOString は日本の朝9時まで前の日になる）
 const yen = v => (Math.round(v) || 0).toLocaleString('ja-JP');
 const csvText = rows => '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
 /* iPhone アプリの中では、ダウンロードも共有もページからはできないので、アプリに渡して共有の画面を出してもらう */
@@ -34,21 +40,24 @@ async function shareInApp(blob, name) {
   const url = await new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ng(r.error); r.readAsDataURL(blob); });
   appShare().postMessage({ name, b64: url.slice(url.indexOf(',') + 1) });
 }
-function download(text, name, type = 'text/csv') { if (appShare()) { shareInApp(new Blob([text], { type }), name); return; } const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+const saveFile = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 8000); };
+function download(text, name, type = 'text/csv') { const b = new Blob([text], { type }); if (appShare()) shareInApp(b, name); else saveFile(b, name); }
 
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), Math.max(2600, msg.length * 90)); }
 
 /* ---------- 画面の切り替え ---------- */
+let turn = 0;                    // 画面を切り替えた回数（読んでいる間に別の画面へ移った時、前の画面を上に出さない）
 async function route() {
+  const my = ++turn; clearTimeout(pricesView.t);
   if (location.hash === '#/prices') { P = null; return pricesView(); }
   const m = /^#\/p\/([^/]+)(?:\/(\w+))?/.exec(location.hash);
   if (!m) { P = null; return home(); }
-  if (!P || P.id !== m[1]) { P = await getProject(m[1]); ui.planFile = null; ui.sel = null; }
+  if (!P || P.id !== m[1]) { await saving; const p = reading.has(m[1]) ? reading.get(m[1]).p : await getProject(m[1]); if (my !== turn) return; P = p; ui.planFile = null; ui.sel = null; }
   if (!P) { location.hash = '#/'; return; }
   const tab = TABS.some(t => t[0] === m[2]) ? m[2] : 'files';
   app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">一覧</a><input id="pname" value="${esc(P.name)}" aria-label="案件の名前"></header>
     <nav class="tabs">${TABS.map(([k, n, no]) => `<a href="#/p/${P.id}/${k}" class="${k === tab ? 'on' : ''}"><i>${no}</i>${n}</a>`).join('')}</nav><main id="main"></main>`;
-  $('#pname').onchange = e => { P.name = e.target.value.trim() || '名前のない案件'; save(); };
+  $('#pname').onchange = e => { P.name = e.target.value = e.target.value.trim() || '名前のない案件'; save(); };
   ({ files: filesView, equip: equipView, plan: planView, sum: sumView })[tab]($('#main'));
 }
 window.addEventListener('hashchange', route);
@@ -63,7 +72,7 @@ function pricesView() {
       <td>${p.added ? `<input data-k="unit" value="${esc(p.unit)}" class="unit" aria-label="単位">` : esc(p.unit)}</td>
       <td><input data-k="price" type="number" min="0" step="1" value="${p.price || 0}" class="yen" aria-label="単価"></td>
       <td class="src">${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.src || '')}</a>` : esc(p.src || '')}${p.asOf ? `<small>${esc(p.asOf)}</small>` : ''}</td>
-      <td>${p.added ? '<button class="ghost" data-act="del" aria-label="この品目を消す">×</button>' : p.changed ? '<button class="ghost" data-act="reset">戻す</button>' : ''}</td></tr>`;
+      <td>${p.added ? '<button class="ghost" data-act="del" aria-label="この品目を消す">×</button>' : `<button class="ghost" data-act="reset"${p.changed ? '' : ' hidden'}>戻す</button>`}</td></tr>`;
   app.innerHTML = `<header class="bar"><a href="#/" class="back" aria-label="案件の一覧へ">一覧</a><h1>単価表</h1></header><main class="pad">
     <p class="note">値段は税抜の目安です。会社の値段に変えてください。変えた値段はこの端末に保存し、すべての案件の見積もりに使います。ほかの端末や会社の人には「CSV に書き出す」で渡し、受け取った側は「CSV を読み込む」で入れてください。</p>
     <p class="note">主な器具・取付・管は、Web の通販や工事店の料金表の値段を集めた平均です（税抜にしています。出どころに件数と幅）。配管の手間（1m）など Web で見つからなかった物は、前の水道概算の目安（出どころ「カクジェネの単価」）のままです。値段が 0 の品目は、会社の値段を入れてください。</p>
@@ -79,7 +88,8 @@ function pricesView() {
     tr.querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => {
       const k = inp.dataset.k, v = k === 'price' ? Math.max(0, Math.round(+inp.value || 0)) : inp.value.trim();
       if (a) a[k] = v;
-      else if (b) { const o = (local.over || (local.over = {}))[id] || {}; if (String(v) === String(b[k] ?? '')) delete o[k]; else o[k] = v; if (Object.keys(o).length) local.over[id] = o; else delete local.over[id]; tr.classList.toggle('chg', !!local.over[id]); }
+      else if (b) { const o = (local.over || (local.over = {}))[id] || {}; if (String(v) === String(b[k] ?? '')) delete o[k]; else o[k] = v; if (Object.keys(o).length) local.over[id] = o; else delete local.over[id]; tr.classList.toggle('chg', !!local.over[id]); tr.querySelector('[data-act=reset]').hidden = !local.over[id]; }
+      if (k === 'price') inp.value = v;
       if (k === 'price') tr.classList.toggle('zero', !(v > 0));
       commit();
     });
@@ -88,8 +98,10 @@ function pricesView() {
       commit(); pricesView();
     });
   });
-  app.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => { (local.added || (local.added = [])).push({ id: 'co-' + uid(), cat: btn.dataset.add, name: '新しい品目', spec: '', code: '', unit: btn.dataset.add === 'pipe' || btn.dataset.add === 'sup' ? 'm' : '個', price: 0, src: '会社で足した品目', asOf: new Date().toISOString().slice(0, 10) }); commit(); pricesView(); });
-  $('#pq').oninput = e => { pricesView.q = e.target.value; clearTimeout(pricesView.t); pricesView.t = setTimeout(() => { pricesView(); const i = $('#pq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 300); };
+  app.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => { (local.added || (local.added = [])).push({ id: 'co-' + uid(), cat: btn.dataset.add, name: '新しい品目', spec: '', code: '', unit: btn.dataset.add === 'pipe' || btn.dataset.add === 'sup' ? 'm' : '個', price: 0, src: '会社で足した品目', asOf: ymd() }); commit(); pricesView(); });
+  /* 日本語の変換の途中で画面を作り直すと、変換が切れる。決まってから絞り込む */
+  const find = e => { pricesView.q = e.target.value; clearTimeout(pricesView.t); if (e.isComposing) return; pricesView.t = setTimeout(() => { if (location.hash !== '#/prices') return; pricesView(); const i = $('#pq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 300); };
+  $('#pq').oninput = find; $('#pq').addEventListener('compositionend', e => find({ target: e.target }));
   $('#pcsv').onclick = () => download(csvText(priceCsvRows(priceList(local))), '新築水道_単価表.csv');
   $('#pin').onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
@@ -119,7 +131,9 @@ async function paintSheet(box, p, big) {
 }
 
 async function home() {
-  const list = await listProjects(), top = list[0], rest = list.slice(1);
+  const my = turn; await saving;
+  const list = await listProjects(); if (my !== turn) return;
+  const top = list[0], rest = list.slice(1);
   const day = p => new Date(p.updated || 0).toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' }), n = p => (p.files || []).length;
   const hasPlan = p => (p.files || []).some(f => f.kind === 'plan');
   const cnt = top ? Object.entries(countMarks(top)) : [];
@@ -134,35 +148,46 @@ async function home() {
     ${rest.length ? `<h2 class="lh">ほかの案件</h2><ul class="plist">${rest.map(p => { const c = Object.values(countMarks(p)).reduce((a, b) => a + b, 0); return `<li><a class="mini" href="#/p/${p.id}/files" data-mini="${p.id}" tabindex="-1" aria-hidden="true"></a><div><a href="#/p/${p.id}/files">${esc(p.name)}</a><small>${day(p)}・図面${n(p)}枚${c ? `・器具${c}` : ''}</small></div><button data-del="${p.id}" class="ghost">消す</button></li>`; }).join('')}</ul>` : ''}
     <p class="note">図面は、この端末の中だけに保存します。</p></main>`;
   (async () => { if (top && hasPlan(top)) await paintSheet($('#hero'), top, true); for (const el of app.querySelectorAll('[data-mini]')) { if (!el.isConnected) return; const p = rest.find(x => x.id === el.dataset.mini); if (p && rest.indexOf(p) < 8) await paintSheet(el, p, false); } })();
-  $('#newp').onclick = async () => { const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, dims: {}, materials: {}, created: Date.now() }; await putProject(p); location.hash = `#/p/${p.id}/files`; };
-  app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { const p = list.find(x => x.id === b.dataset.del); if (p && confirm(`「${p.name}」を消しますか？元に戻せません。`)) { await delProject(p); home(); } });
+  $('#newp').onclick = async () => { $('#newp').disabled = true; const p = { id: uid(), name: '新しい案件', files: [], equip: [], marks: {}, dims: {}, materials: {}, created: Date.now() }; try { await putProject(p); location.hash = `#/p/${p.id}/files`; } catch (e) { console.error(e); toast('案件を作れませんでした。端末の空きを確かめてください。'); if ($('#newp')) $('#newp').disabled = false; } };
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { const p = list.find(x => x.id === b.dataset.del); if (p && confirm(`「${p.name}」を消しますか？元に戻せません。`)) { gone.add(p.id); await saving; await delProject(reading.has(p.id) ? reading.get(p.id).p : p); home(); } });
 }
 
 /* ---------- ①図面 ---------- */
-async function analyze(rec, blob) {
+async function analyze(p, rec, blob) {
   const v = await pdfVectors(blob);
   rec.pages = v.pages;
   const eq = parseEquipList(v.texts), byText = pdfScale(v.texts), byDim = dimScale(v);
   /* 器具表のカードがあれば器具表、縮尺が分かる線の図面なら平面図。どちらでもない物（仕上表など）は使わない（選び直せる） */
   if (!rec.kind) rec.kind = eq.length >= 2 ? 'eq' : (v.segs.length >= 50 && (byDim || byText) ? 'plan' : 'other');
   if (rec.kind === 'eq') {
-    P.equip = (P.equip || []).filter(r => r.fileId !== rec.id);
-    eq.forEach(c => P.equip.push({ id: uid(), fileId: rec.id, ...c, qty: c.qty ?? 1, water: isWaterItem(c), kind: kindOf(c.item), onsen: onsenDefault(c) }));
+    p.equip = (p.equip || []).filter(r => r.fileId !== rec.id);
+    eq.forEach(c => p.equip.push({ id: uid(), fileId: rec.id, ...c, qty: c.qty ?? 1, water: isWaterItem(c), kind: kindOf(c.item), onsen: onsenDefault(c) }));
     rec.rooms = rec.rooms || 1;
   }
   if (rec.kind === 'plan') {
     rec.N = (byDim && byDim.N) || byText || 50;
     rec.nFrom = byDim ? '寸法の数字から' : byText ? '図面の縮尺の文字から' : '決められなかったので 1/50 にしました';
     if (byDim && byText && byDim.N !== byText) rec.nFrom = `寸法の数字から（図面には 1/${byText} と書いてあります）`;
-    if (!(P.marks[rec.id] || []).length) P.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
+    if (!(p.marks[rec.id] || []).length) p.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
   }
+}
+
+const readStart = p => { const r = reading.get(p.id) || { p, n: 0 }; r.n++; reading.set(p.id, r); };
+/* 読み終わった：その案件に保存して、まだその案件の画面にいる時だけ描き直す */
+async function readEnd(p, el, msgs = []) {
+  const r = reading.get(p.id); if (r && --r.n <= 0) reading.delete(p.id);
+  if (gone.has(p.id)) { for (const f of p.files) await delFile(f.id).catch(() => {}); return; }
+  await save(p);
+  if (P === p) { if (el.isConnected) filesView(el); else if (/^#\/p\/[^/]+(\/(files|plan))?$/.test(location.hash) && !$('#pwrap')) route(); }
+  else msgs = [`「${p.name}」に図面を入れました`, ...msgs];
+  if (msgs.length) toast(msgs.join('。'));
 }
 
 function filesView(el) {
   const files = P.files || [];
   el.innerHTML = `<section class="pad">
     <label class="drop"><input type="file" id="fin" accept="application/pdf,.pdf" multiple hidden><b>図面の PDF を入れる</b><span>平面図と衛生器具表を入れてください（何枚でも）</span></label>
-    <div id="busy" class="note" hidden>読み込んでいます…</div>
+    <div id="busy" class="note"${reading.has(P.id) ? '' : ' hidden'}>読み込んでいます…</div>
     <ul class="flist">${files.map(f => `<li data-id="${f.id}">
       <div class="fname">${esc(f.name)}${f.pages > 1 ? `<small>（${f.pages}ページ。1ページ目だけ使います）</small>` : ''}</div>
       <div class="frow"><select data-k="kind"><option value="plan"${f.kind === 'plan' ? ' selected' : ''}>平面図</option><option value="eq"${f.kind === 'eq' ? ' selected' : ''}>衛生器具表</option><option value="other"${f.kind === 'other' ? ' selected' : ''}>使わない</option></select>
@@ -176,27 +201,28 @@ function filesView(el) {
     ${files.length ? '' : '<p class="note">お客さんの図面は、この端末の中だけに保存します。どこにも送りません。</p>'}</section>`;
   $('#fin').onchange = async e => {
     const list = [...e.target.files]; if (!list.length) return;
-    $('#busy').hidden = false; const msgs = [];
+    const p = P, msgs = [];                            // 読んでいる間に別の案件を開いても、この案件に入れる
+    readStart(p); $('#busy').hidden = false;
     for (const file of list) {
-      const same = await findSame(P.files, file, file.name, getFile);
+      const same = await findSame(p.files, file, file.name, getFile).catch(() => null);
       if (same && same.how === 'same') { msgs.push(`「${file.name}」は、同じ図面がもう入っているので入れませんでした`); continue; }
       if (same && confirm(`「${same.file.name}」は、もう入っています。新しい図面に入れ替えますか？\n\nOK：入れ替えます。平面図の印と寸法は残ります。器具表は読み直すので、手で直した数と足した行は消えます。\nキャンセル：両方入れます（器具と配管は2枚分を数えます）。`)) {
         /* 新しい図面を読めてから入れ替える（読めなければ、前の図面をそのまま残す） */
-        const old = same.file, rec = { ...old, name: file.name }, before = P.equip.filter(r => r.fileId === old.id);
+        const old = same.file, rec = { ...old, name: file.name }, before = p.equip.filter(r => r.fileId === old.id);
         try {
-          await analyze(rec, file); await putFile(old.id, file);
-          if (rec.kind === 'eq') P.equip = [...P.equip.filter(r => r.fileId !== old.id), ...keepChoices(P.equip.filter(r => r.fileId === old.id), before)];
+          await analyze(p, rec, file); await putFile(old.id, file);
+          if (rec.kind === 'eq') p.equip = [...p.equip.filter(r => r.fileId !== old.id), ...keepChoices(p.equip.filter(r => r.fileId === old.id), before)];
           if (rec.kind === 'plan' && /^手で/.test(old.nFrom || '')) { rec.N = old.N; rec.nFrom = old.nFrom; }
-          P.files[P.files.indexOf(old)] = rec; [docs, vecs, idxs, roomsCache].forEach(m => m.clear());     // 前の図面の絵と線を忘れる
+          const at = p.files.indexOf(old); if (at < 0) p.files.push(rec); else p.files[at] = rec; [docs, vecs, idxs, roomsCache].forEach(m => m.clear());     // 前の図面の絵と線を忘れる
           msgs.push(rec.kind === 'plan' ? `「${file.name}」に入れ替えました。③平面図で印の場所を確かめてください` : `「${file.name}」に入れ替えました`);
-        } catch (err) { console.error(err); P.equip = [...P.equip.filter(r => r.fileId !== old.id), ...before]; msgs.push(`${file.name} を読めませんでした。前の図面のままです`); }
+        } catch (err) { console.error(err); p.equip = [...p.equip.filter(r => r.fileId !== old.id), ...before]; msgs.push(`${file.name} を読めませんでした。前の図面のままです`); }
         continue;
       }
       const rec = { id: uid(), name: file.name };
-      try { await putFile(rec.id, file); await analyze(rec, file); P.files.push(rec); }
-      catch (err) { console.error(err); await delFile(rec.id); msgs.push(`${file.name} を読めませんでした`); }
+      try { await putFile(rec.id, file); await analyze(p, rec, file); p.files.push(rec); }
+      catch (err) { console.error(err); await delFile(rec.id).catch(() => {}); msgs.push(err && err.name === 'QuotaExceededError' ? `端末の空きが足りないので、${file.name} を入れられませんでした` : `${file.name} を読めませんでした`); }
     }
-    await save(); filesView(el); if (msgs.length) toast(msgs.join('。'));
+    await readEnd(p, el, msgs);
   };
   el.querySelectorAll('.flist li').forEach(li => {
     const f = P.files.find(x => x.id === li.dataset.id);
@@ -204,7 +230,10 @@ function filesView(el) {
       const k = c.dataset.k;
       if (k === 'del') c.onclick = async () => { if (!confirm(`「${f.name}」を消しますか？この図面の印と器具も消えます。`)) return; P.files = P.files.filter(x => x !== f); P.equip = P.equip.filter(r => r.fileId !== f.id); delete P.marks[f.id]; if (P.dims) delete P.dims[f.id]; await delFile(f.id); await save(); filesView(el); };
       else c.onchange = async () => {
-        if (k === 'kind') { f.kind = c.value; if (f.kind !== 'eq') P.equip = P.equip.filter(r => r.fileId !== f.id); if (f.kind !== 'other') { $('#busy').hidden = false; await analyze(f, await getFile(f.id)); } }
+        if (k === 'kind') { const p = P, was = f.kind, msgs = []; f.kind = c.value; readStart(p); $('#busy').hidden = false;
+          try { if (f.kind !== 'other') await analyze(p, f, await getFile(f.id)); if (f.kind !== 'eq') p.equip = p.equip.filter(r => r.fileId !== f.id); }
+          catch (err) { console.error(err); f.kind = was; msgs.push(`${f.name} を読めませんでした`); }
+          await readEnd(p, el, msgs); return; }
         else if (k === 'N') { f.N = +c.value; f.nFrom = '手で選びました'; }
         else if (k === 'rooms') f.rooms = Math.max(1, Math.round(+c.value || 1));
         await save(); filesView(el);
@@ -238,7 +267,7 @@ function equipView(el) {
     tr.querySelectorAll('[data-k]').forEach(c => {
       const k = c.dataset.k;
       if (k === 'del') c.onclick = () => { P.equip = P.equip.filter(x => x !== r); save(); equipView(el); };
-      else c.onchange = () => { r[k] = k === 'water' || k === 'onsen' ? c.checked : k === 'qty' ? Math.max(0, +c.value || 0) : c.value; if (k === 'item' && r.kind === 'other') r.kind = kindOf(c.value); save(); if (k === 'water') tr.classList.toggle('dim', !c.checked); };
+      else c.onchange = () => { r[k] = k === 'water' || k === 'onsen' ? c.checked : k === 'qty' ? Math.max(0, +c.value || 0) : c.value; if (k === 'item' && r.kind === 'other') { r.kind = kindOf(c.value); tr.querySelector('[data-k=kind]').value = r.kind; } save(); if (k === 'water') tr.classList.toggle('dim', !c.checked); };
     });
   });
   el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { P.equip.push({ id: uid(), fileId: b.dataset.add, loc: '', item: '', maker: '', code: '', qty: 1, water: true, kind: 'other' }); save(); equipView(el); });
@@ -256,7 +285,7 @@ async function pdfPage(fid) {
   return docs.get(fid);
 }
 /* 吸着に使う図面の線（開いた時に1回だけ読む） */
-const vecOf = fid => { if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).catch(() => null)); return vecs.get(fid); };
+const vecOf = fid => { if (!vecs.has(fid)) vecs.set(fid, getFile(fid).then(b => pdfVectors(b)).catch(e => { console.error(e); [vecs, idxs].forEach(m => m.delete(fid)); [...roomsCache.keys()].forEach(k => { if (k.startsWith(fid + '|')) roomsCache.delete(k); }); return null; })); return vecs.get(fid); };   // 読めなかった時は覚えない（次に開いた時にもう一度読む）
 const idxs = new Map(), roomsCache = new Map();
 function snapIndex(fid) {
   if (!idxs.has(fid)) idxs.set(fid, vecOf(fid).then(v => v && buildLayered(v.segs)));
@@ -273,7 +302,9 @@ const markName = m => (KINDS[m.type] ? KINDS[m.type].name : POINTS[m.type] || m.
 const SNAP_PX = 36;                                   // 吸着の強さ（画面の px。指で押しても合うように強め・かつの希望）
 const SNAP_NAME = { end: '線の端', cross: '線の交わる所', on: '線の上（壁の途中）', free: '吸着なし' };
 
+let planTurn = 0;                // 平面図を開いた回数（素早く切り替えた時、前の図面の続きを新しい画面に付けない）
 async function planView(el) {
+  const my = ++planTurn, old = () => my !== planTurn || !el.isConnected;
   const plans = P.files.filter(f => f.kind === 'plan');
   if (!plans.length) { el.innerHTML = '<p class="pad note">平面図がありません。①図面 で平面図の PDF を入れてください。</p>'; return; }
   if (!plans.some(f => f.id === ui.planFile)) ui.planFile = plans[0].id;
@@ -293,18 +324,23 @@ async function planView(el) {
       : ui.mode === 'measure' ? (pend ? `2点目をタップしてください（1点目：${SNAP_NAME[pend.kind]}）。` : '測る所の1点目をタップしてください。押したままにすると虫めがねが出ます。角（線の端・交わる所）にも、壁の途中（線の上）にも吸い付きます。')
       : `図面をタップすると「${MODES.find(m => m[0] === ui.mode)[1]}」の印を置きます。`);
   };
-  hint();
+  hint('図面を開いています…');
   if ($('#pf')) $('#pf').onchange = e => { ui.planFile = e.target.value; ui.sel = null; planView(el); };
-  el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { ui.mode = b.dataset.mode; pend = null; el.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); hint(); overlay(); });
-  $('#zi').onclick = () => { ui.zoom = Math.min(10, ui.zoom * 1.5); draw(true); };
-  $('#zo').onclick = () => { ui.zoom = Math.max(1, ui.zoom / 1.5); draw(true); };
-  $('#xp').onclick = () => exportSheet();
-  $('#rm').onclick = async () => { ui.rooms = !ui.rooms; $('#rm').classList.toggle('on', ui.rooms); if (ui.rooms) { rooms = await roomsOf(f); roomSheet(); } else { $('#sheet').hidden = true; } overlay(); };
+  el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { ui.mode = b.dataset.mode; pend = null; el.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); if (!ready) return; hint(); overlay(); });
+  let ready = false;                                  // 図面が開くまでは、押しても描かない
+  $('#zi').onclick = () => { if (!ready) return; ui.zoom = Math.min(10, ui.zoom * 1.5); draw(true); };
+  $('#zo').onclick = () => { if (!ready) return; ui.zoom = Math.max(1, ui.zoom / 1.5); draw(true); };
+  $('#xp').onclick = () => { if (ready) exportSheet(); };
+  $('#rm').onclick = async () => { ui.rooms = !ui.rooms; $('#rm').classList.toggle('on', ui.rooms); if (!ready) return; if (ui.rooms) { rooms = await roomsOf(f); if (old() || !ui.rooms) return; roomSheet(); } else { $('#sheet').hidden = true; } overlay(); };
 
-  const page = await pdfPage(f.id);
+  let page;
+  try { page = await pdfPage(f.id); }
+  catch (e) { console.error(e); if (!old()) hint('この図面を開けませんでした。①図面 で入れ直してください。'); return; }
+  if (old()) return;
   const vp1 = page.getViewport({ scale: 1 }), W = vp1.width, H = vp1.height, T = vp1.transform;
   const idxP = snapIndex(f.id);
-  if (ui.rooms) rooms = await roomsOf(f);
+  if (ui.rooms) { rooms = await roomsOf(f); if (old()) return; }
+  ready = true; hint();
   const marks = () => (P.marks[f.id] || (P.marks[f.id] = []));
   const dims = () => (P.dims[f.id] || (P.dims[f.id] = []));
   let task = null;
@@ -373,7 +409,7 @@ async function planView(el) {
     if (g && ui.mode !== 'measure') { ui.sel = g.dataset.id; sheet(); overlay(); return; }
     if (ui.mode === 'view') { ui.sel = null; $('#sheet').hidden = true; overlay(); return; }
     const p = toPdf(e);
-    if (ui.mode === 'measure') { measureAt(p, snapLayered(await idxP, p, SNAP_PX * pxPt())); return; }
+    if (ui.mode === 'measure') { const ix = await idxP; if (old() || ui.mode !== 'measure') return; measureAt(p, ix ? snapLayered(ix, p, SNAP_PX * pxPt()) : { ...p, kind: 'free' }); return; }
     marks().push({ id: uid(), type: ui.mode, x: p.x, y: p.y }); save(); overlay();
   });
 
@@ -478,21 +514,32 @@ async function planView(el) {
       <div class="row"><button id="xgo" class="on">書き出す</button><button id="xclose" class="ghost">閉じる</button></div>`;
     $('#xclose').onclick = () => { sh.hidden = true; };
     $('#xgo').onclick = async () => {
-      $('#xgo').disabled = true; $('#xgo').textContent = '作っています…';
+      const go = $('#xgo'), opt = { marks: $('#xm').checked, pipes: $('#xl').checked }, pname = P.name;
+      go.disabled = true; go.textContent = '作っています…';
       try {
         const { planPdf } = await import('./export.js');
         const bytes = new Uint8Array(await (await getFile(f.id)).arrayBuffer());
-        const out = await planPdf(bytes, { dims: dims(), marks: marks(), rows: pipeRuns(marks(), f.N).rows, N: f.N, opt: { marks: $('#xm').checked, pipes: $('#xl').checked } });
-        const name = `${P.name}_${f.name.replace(/\.pdf$/i, '')}_寸法入り.pdf`, file = new File([out], name, { type: 'application/pdf' });
+        const out = await planPdf(bytes, { dims: dims(), marks: marks(), rows: pipeRuns(marks(), f.N).rows, N: f.N, opt });
+        if (old()) return;                               // 別の画面へ移った
+        const name = `${pname}_${f.name.replace(/\.pdf$/i, '')}_寸法入り.pdf`, file = new File([out], name, { type: 'application/pdf' });
         if (appShare()) await shareInApp(file, name);
-        else if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch (e) { /* 閉じた */ } }
-        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 8000); }
+        else if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: name }); }
+          catch (e) {
+            if (e && e.name !== 'AbortError') {          // 作るのに時間がかかると、iPhone は共有の画面を出してくれない。もう一度押してもらう
+              sh.innerHTML = '<b>PDF ができました</b><small>下のボタンを押すと、共有・保存の画面が出ます。</small><div class="row"><button id="xsh" class="on">共有・保存</button><button id="xclose" class="ghost">閉じる</button></div>';
+              $('#xclose').onclick = () => { sh.hidden = true; };
+              $('#xsh').onclick = async () => { try { await navigator.share({ files: [file], title: name }); } catch (e2) { if (e2 && e2.name !== 'AbortError') saveFile(file, name); } sh.hidden = true; };
+              return;
+            }
+          }
+        } else saveFile(file, name);
         sh.hidden = true;
-      } catch (err) { console.error(err); toast('PDF を作れませんでした'); $('#xgo').disabled = false; $('#xgo').textContent = '書き出す'; }
+      } catch (err) { console.error(err); toast('PDF を作れませんでした'); go.disabled = false; go.textContent = '書き出す'; }
     };
   }
   if (ui.sel) sheet(); else if (ui.rooms) roomSheet();
-  await draw(false);
+  await draw(false); if (old()) return;
   window.onresize = () => { if ($('#pwrap')) draw(true); };
 }
 
