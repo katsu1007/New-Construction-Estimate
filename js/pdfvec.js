@@ -6,7 +6,18 @@
 const PT_MM = 25.4 / 72;                     // PDF の1ポイント＝用紙の mm
 const SCALES = [10, 20, 30, 50, 60, 80, 100, 150, 200, 250, 300, 400, 500, 600, 1000];   // 1/80 はインテリアの展開図キープランなどで使う（2026-12-22）
 
-async function pdfLib() {
+/* Safari（iPhone・iPad）は、流れてくるデータを for await で順に読む機能を持っていないので、PDF.js が文字を取り出す所で止まる。無い時だけ足す（PDF.js のファイルは変えない） */
+export function streamLoop(R = globalThis.ReadableStream) {
+  if (!R || R.prototype[Symbol.asyncIterator]) return;
+  Object.defineProperty(R.prototype, Symbol.asyncIterator, { configurable: true, writable: true, value: async function* () {
+    const r = this.getReader(); let end = false;
+    try { for (;;) { const { done, value } = await r.read(); if (done) { end = true; return; } yield value; } }
+    finally { if (!end) await r.cancel().catch(() => {}); r.releaseLock(); }
+  } });
+}
+
+export async function pdfLib() {
+  streamLoop();
   const base = new URL('../vendor/pdfjs/', import.meta.url).href;
   const lib = window.pdfjsLib || (window.pdfjsLib = await import(base + 'pdf.min.mjs'));
   lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';

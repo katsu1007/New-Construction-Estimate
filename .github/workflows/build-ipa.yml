@@ -1,0 +1,51 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, claude/ipa]
+    paths: ['ios/**', .github/workflows/build-ipa.yml]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gather files
+        run: |
+          sh ios/pack.sh "$RUNNER_TEMP/app"
+          # brew で入れると10分近くかかるので、出来上がった物を取ってくる
+          curl -fsSL -o "$RUNNER_TEMP/x.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/x.zip" -d "$RUNNER_TEMP/x"; echo "$RUNNER_TEMP/x/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cd "$RUNNER_TEMP/app"
+          xcodegen generate
+          xcodebuild -project Shinchiku.xcodeproj -target Shinchiku -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -30
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/Shinchiku.app Payload/
+          /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' Payload/Shinchiku.app/Info.plist
+          zip -qr "$GITHUB_WORKSPACE/Shinchiku.ipa" Payload
+      - name: Try it in a simulator
+        run: |
+          cd "$RUNNER_TEMP/app"
+          cp "$GITHUB_WORKSPACE/ios/smoke/smoke.js" Resources/web/smoke.js
+          python3 - <<'P'
+          p='Resources/web/index.html';s=open(p).read();i=s.rindex('</body>');open(p,'w').write(s[:i]+'<script type="module" src="./smoke.js"></script>'+s[i:])
+          P
+          xcodebuild -project Shinchiku.xcodeproj -target Shinchiku -configuration Release -sdk iphonesimulator ARCHS=$(uname -m) ONLY_ACTIVE_ARCH=NO build | tail -5
+          sh "$GITHUB_WORKSPACE/ios/smoke/run.sh" build/Release-iphonesimulator/Shinchiku.app com.katsu.shinchiku "$GITHUB_WORKSPACE/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ipa-latest -y --cleanup-tag || true
+          gh release create ipa-latest Shinchiku.ipa --title "新築の水道 最新版（iPhoneアプリ）" --notes "自動ビルド"
