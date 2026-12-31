@@ -58,6 +58,8 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
   assert.deepEqual(sysOfText('汚水通気'), []);
   assert.deepEqual(sysOfText('汚水管なし'), []); assert.deepEqual(sysOfText('汚水ます'), []); assert.deepEqual(sysOfText('汚水槽'), []);
   assert.deepEqual(sysOfText('汚雑排水'), ['汚水', '雑排水']);
+  ['汚水マス', '汚水管無', '汚水管不要', '汚水管は通りません', '汚水管無し'].forEach(w => assert.deepEqual(sysOfText(w), [], w));
+  assert.deepEqual(sysOfText('汚水管を通します'), ['汚水']);
 }
 { // 排水は、その管が通る PS（書いてない PS も）の中で一番近い所へ。合う PS が無ければ一番近い PS
   const ps1 = { id: 'a', type: 'ps', x: 0, y: 0, sys: ['雑排水', '温泉排水'] }, ps2 = { id: 'b', type: 'ps', x: 300, y: 0 }, ps3 = { id: 'c', type: 'ps', x: 600, y: 0, sys: ['汚水'] };

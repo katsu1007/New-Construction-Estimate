@@ -78,10 +78,10 @@ export function rereadSystems(marks, texts, N) {
 export const elbowPath = (a, b) => [[a.x, a.y], [b.x, a.y], [b.x, b.y]];
 
 /* PS の横の書き込みの言葉 → 排水の管。縦書きで「雑排」「水」に分かれている物、間に空白がある物も拾う。
- * 撤去・既存・桝・ます・槽・排気・換気・通気・なしの書き込みは、PS に通る管と見ない（Codex の測定） */
+ * 撤去・既存・桝・マス・槽・排気・換気・通気・なし・無・不要・ませんの書き込みは、PS に通る管と見ない（Codex の測定） */
 export function sysOfText(t) {
   const s = String(t || '').normalize('NFKC').replace(/\s+/g, '');
-  if (/撤去|既存|既設|桝|枡|ます|槽|排気|換気|通気|なし|無し/.test(s)) return [];
+  if (/撤去|既存|既設|桝|枡|水ます|マス|槽|排気|換気|通気|なし|無|不要|ません/.test(s)) return [];   // 「ます」は「汚水ます」の時だけ（「通します」は使う）
   const out = [];
   if (/汚水|汚排|汚[・･,、/]?雑/.test(s)) out.push('汚水');
   if (/雑排/.test(s)) out.push('雑排水');

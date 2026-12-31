@@ -251,9 +251,10 @@ function filesView(el) {
           try { if (f.kind !== 'other') await analyze(p, f, await getFile(f.id)); if (f.kind !== 'eq') p.equip = p.equip.filter(r => r.fileId !== f.id); }
           catch (err) { console.error(err); f.kind = was; msgs.push(`${f.name} を読めませんでした`); }
           await readEnd(p, el, msgs); return; }
-        else if (k === 'N') { f.N = +c.value; f.nFrom = '手で選びました'; const v = await vecOf(f.id); if (v && P.marks[f.id]) rereadSystems(P.marks[f.id], v.texts, f.N); }   // PS の書き込みを新しい縮尺で読み直す
+        const p = P;   // 読み直している間に画面や案件を変えても、この案件に入れる
+        if (k === 'N') { f.N = +c.value; f.nFrom = '手で選びました'; const v = await vecOf(f.id); if (v && p.marks[f.id]) rereadSystems(p.marks[f.id], v.texts, f.N); }   // PS の書き込みを新しい縮尺で読み直す
         else if (k === 'rooms') f.rooms = Math.max(1, Math.round(+c.value || 1));
-        await save(); filesView(el);
+        await save(p); if (P === p && el.isConnected && $('#fin')) filesView(el);   // ①を出している時だけ描き直す（Codex の測定：すぐ③に移ると止まっていた）
       };
     });
   });
