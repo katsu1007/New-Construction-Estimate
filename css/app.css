@@ -52,6 +52,7 @@ table.sum input { width: 100%; min-width: 180px; font-size: 14px; }
 .modes .m-ps.on { background: var(--green); color: #fff; } .modes .m-src.on { color: #fff; }
 .zoom { display: flex; gap: 4px; } .zoom button { width: 40px; padding: 0; font-size: 18px; }
 .hint { margin: 6px 10px; font-size: 13px; color: var(--dim); }
+.tmatch { margin: 0 10px 6px; font-size: 13px; } .tmatch p { margin: 0 0 4px; } .tmatch button { min-height: 36px; padding: 6px 10px; }
 .pwrap { overflow: auto; height: calc(100vh - 210px); background: var(--back); -webkit-overflow-scrolling: touch; }
 .pin { position: relative; }
 .pin canvas { display: block; background: #fff; }

@@ -3,7 +3,7 @@
 import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES, pdfLib } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } from './eqlist.js';
-import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted, isUnknown, adopt, DRAINS, rereadSystems } from './takeoff.js';
+import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted, isUnknown, adopt, DRAINS, rereadSystems, tableMatch } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
@@ -332,7 +332,7 @@ async function planView(el) {
       ${plans.length > 1 ? `<select id="pf">${plans.map(x => `<option value="${x.id}"${x.id === f.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
       <div class="modes">${MODES.map(([k, n]) => `<button data-mode="${k}" class="${ui.mode === k ? 'on' : ''} m-${KINDS[k] ? 'fx' : k}">${n}</button>`).join('')}</div>
       <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="af" class="xp">器具を拾う</button><button id="rm" class="xp${ui.rooms ? ' on' : ''}">部屋</button><button id="xp" class="xp">PDF</button></div></div>
-    <p class="hint" id="hint"></p>
+    <p class="hint" id="hint"></p><div class="tmatch" id="tm" hidden></div>
     <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div class="sheet" id="sheet" hidden></div><canvas class="loupe" id="loupe" hidden></canvas>`;
   let pend = null;                                    // 測る：1点目
@@ -418,6 +418,29 @@ async function planView(el) {
       return `<g class="room${r.multi || (r.mixed && r.mixed.length) ? ' multi' : ''}"><path d="${path(r.poly)}Z" style="fill:hsla(${(r.no * 67) % 360},70%,55%,.28)"/>
         <text transform="${up(c[0], c[1])}" font-size="${12 * u}">${r.no}. ${esc(r.name)}</text><text transform="${up(c[0], c[1])}" font-size="${11 * u}" dy="${14 * u}">${fmt(r.area)}㎡</text></g>`; }).join('');
     ov.innerHTML = `<g transform="matrix(${T.join(',')})">${roomSvg}<g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
+    matchBox();
+  }
+  /* 器具表の1部屋の数と、この平面図の印の数を比べる。合っていれば、候補をまとめてよしにできる */
+  function matchBox() {
+    const box = $('#tm'); if (!box) return;
+    const per = {}; (P.equip || []).filter(r => r.water && P.files.some(x => x.id === r.fileId && x.kind === 'eq')).forEach(r => { per[r.kind] = (per[r.kind] || 0) + (r.qty || 0); });
+    const t = tableMatch(per, marks());
+    if (!t.rows.length || f.fxNote) { box.hidden = true; return; }   // 床伏図・天井図などには出さない
+    const list = t.rows.map(r => `${KINDS[r.k].name}${r.table * (t.times || t.near)}`).join('・');
+    const room = n => (n === 1 ? '1部屋分' : `${n}部屋分`);
+    const extra = Object.entries(t.extra).map(([k, n]) => `${KINDS[k].name}${n}`).join('・');
+    let msg;
+    if (t.rows.every(r => !r.have)) msg = `器具表の1部屋分は ${t.rows.map(r => `${KINDS[r.k].name}${r.table}`).join('・')} です。この平面図には、まだ器具の印がありません。`;
+    else if (t.times) msg = `<b>器具表の${room(t.times)}と同じ数です</b>（${list}）。`;
+    else msg = `<b class="warn">器具表の${room(t.near)}（${list}）と数が違います</b>：` + t.rows.filter(r => r.have !== r.table * t.near).map(r => { const d = r.have - r.table * t.near; return `${KINDS[r.k].name}が${Math.abs(d)}つ${d < 0 ? '足りません' : '多いです'}`; }).join('・') + '。';
+    if (extra) msg += `器具表に無い種類：${extra}。`;
+    if (t.unk) msg += `種類が分からない候補 ${t.unk} 個は数えていません。`;
+    box.innerHTML = `<p>${msg}</p>${t.fix.length ? `<button id="tmok" class="on">器具表と数が合う候補を、まとめてよしにする（${t.fix.length}個）</button>` : ''}`;
+    box.hidden = false;
+    if ($('#tmok')) $('#tmok').onclick = () => {
+      if (!confirm(`器具表と数が合っている種類（${t.rows.map(r => KINDS[r.k].name).join('・')}）の候補 ${t.fix.length} 個を、よしにしますか？配管・見積もりに入ります。${extra || t.unk ? '\n器具表に無い種類と、種類が分からない候補は、そのまま残します。' : ''}`)) return;
+      t.fix.forEach(adopt); save(); if (!$('#sheet').hidden) sheet(); overlay();
+    };
   }
   const snapGlyph = (k, u) => { const r = 7 * u;
     return k === 'end' ? `<rect x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}"/>` : k === 'cross' ? `<path d="M${-r},${-r}L${r},${r}M${-r},${r}L${r},${-r}"/>`
