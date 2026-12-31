@@ -1,7 +1,8 @@
 /* 配管の目安を数える。画面に触らない。
  * 平面図に置いた印（器具・PS・給水元）から、器具ごとに
  *   給水・給湯：一番近い給水元（給水・給湯のバルブなど）から
- *   排水：一番近い PS へ（かつが決めた想定・2026-12-22）
+ *   排水：一番近い PS へ（かつが決めた想定・2026-12-22）。PS の横に「雑排水」「温泉排水」「汚水」などと書いてあれば、
+ *         その管が通る PS だけを使う（書いてない PS はどの管でも使う。合う PS が無い時は一番近い PS）
  * の縦と横の距離を足した長さ（m）を出す。図面に配管の線が無いので、通り道（天井裏・床下・立ち上がり）の分は入らない。 */
 
 import { PT_MM } from './pdfvec.js';
@@ -36,6 +37,16 @@ const nearest = (p, list) => { let best = null, bd = Infinity; list.forEach(q =>
 /* 印の排水の種類。温泉の印が付いた器具は温泉排水 */
 export const drainOf = m => (m.onsen ? '温泉排水' : (KINDS[m.type] || KINDS.other).drain);
 
+/* PS に通る排水の管（PS の印の sys。無い・空なら「分からない」＝どの管でも使う） */
+export const DRAINS = ['汚水', '雑排水', '温泉排水'];
+export const psCarries = (q, drain) => !(q.sys && q.sys.length) || q.sys.includes(drain);
+/* 排水を流す PS：その管が通る PS（書いてない PS も含む）の中で一番近い物。合う PS が無ければ一番近い PS（match: false） */
+export function drainTo(m, ps) {
+  const drain = drainOf(m), ok = ps.filter(q => psCarries(q, drain));
+  const p = nearest(m, ok.length ? ok : ps);
+  return p && { ...p, match: !!ok.length };
+}
+
 /* marks: [{id, type, x, y, onsen?}]（x, y は PDF のポイント）, N: 縮尺の分母 → { rows, total } */
 export function pipeRuns(marks, N) {
   const src = marks.filter(m => m.type === 'src'), ps = marks.filter(m => m.type === 'ps');
@@ -44,8 +55,8 @@ export function pipeRuns(marks, N) {
     const k = KINDS[m.type], r = { id: m.id, type: m.type, name: k.name, drain: drainOf(m), supply: null, drainLen: null, src: null, ps: null };
     const s = nearest(m, src);
     if (s && k.water) { r.supply = ptToM(s.d, N); r.src = s.to.id; total['給水'] += r.supply; if (k.hot) total['給湯'] += r.supply; }
-    const p = nearest(m, ps);
-    if (p) { r.drainLen = ptToM(p.d, N); r.ps = p.to.id; total[r.drain] += r.drainLen; }
+    const p = drainTo(m, ps);
+    if (p) { r.drainLen = ptToM(p.d, N); r.ps = p.to.id; r.psMatch = p.match; total[r.drain] += r.drainLen; }
     rows.push({ ...r, hot: k.hot });
   });
   return { rows, total };
@@ -54,9 +65,14 @@ export function pipeRuns(marks, N) {
 /* 縦と横に曲がる道（図に点線で出す）：先に横、次に縦 */
 export const elbowPath = (a, b) => [[a.x, a.y], [b.x, a.y], [b.x, b.y]];
 
+/* PS の横の書き込みの言葉 → 排水の管。縦書きで「雑排」「水」に分かれている物も拾う */
+const SYS_WORDS = [[/温泉排/, '温泉排水'], [/雑排/, '雑排水'], [/汚水|汚排/, '汚水']];
+export const sysOfText = t => { const s = String(t || '').normalize('NFKC'); return SYS_WORDS.filter(([re]) => re.test(s)).map(([, v]) => v); };
+
 /* 図面の文字から、PS と給水元の候補を出す（人が見て消せる）。
- * 「PS」「P.S」「PS-1」→ PS、「給水」→ 給水元。文字の真ん中に置く */
-export function autoPoints(texts) {
+ * 「PS」「P.S」「PS-1」→ PS、「給水」→ 給水元。文字の真ん中に置く。
+ * N（縮尺）があれば、PS から 1.5m 以内の「雑排水」「温泉排水」「汚水」の文字を、一番近い PS に通る管として sys に入れる */
+export function autoPoints(texts, N) {
   const out = [];
   (texts || []).forEach(t => {
     const s = String(t.t || '').normalize('NFKC').trim();
@@ -68,5 +84,16 @@ export function autoPoints(texts) {
     out.push({ type, x: t.x + Math.cos(a) * w / 2 - Math.sin(a) * (t.h || 2) / 2, y: t.y + Math.sin(a) * w / 2 + Math.cos(a) * (t.h || 2) / 2, auto: true });
   });
   /* 同じ所に重なった物（二重に描いた文字）は1つに */
-  return out.filter((p, i) => !out.slice(0, i).some(q => q.type === p.type && Math.hypot(q.x - p.x, q.y - p.y) < 6));
+  const pts = out.filter((p, i) => !out.slice(0, i).some(q => q.type === p.type && Math.hypot(q.x - p.x, q.y - p.y) < 6));
+  const ps = pts.filter(p => p.type === 'ps');
+  if (N && ps.length) {
+    const R = 1500 / (PT_MM * N);
+    (texts || []).forEach(t => {
+      const sys = sysOfText(t.t); if (!sys.length) return;
+      let best = null, bd = R;
+      ps.forEach(q => { const d = Math.hypot(q.x - t.x, q.y - t.y); if (d <= bd) { bd = d; best = q; } });
+      if (best) best.sys = DRAINS.filter(v => (best.sys || []).includes(v) || sys.includes(v));
+    });
+  }
+  return pts;
 }

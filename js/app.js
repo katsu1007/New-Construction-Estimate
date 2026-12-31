@@ -3,7 +3,7 @@
 import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES, pdfLib } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } from './eqlist.js';
-import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted, isUnknown, adopt } from './takeoff.js';
+import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted, isUnknown, adopt, DRAINS } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
@@ -171,7 +171,7 @@ async function analyze(p, rec, blob) {
     rec.nFrom = byDim ? '寸法の数字から' : byText ? '図面の縮尺の文字から' : '決められなかったので 1/50 にしました';
     if (byDim && byText && byDim.N !== byText) rec.nFrom = `寸法の数字から（図面には 1/${byText} と書いてあります）`;
     if (!(p.marks[rec.id] || []).length) {
-      p.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
+      p.marks[rec.id] = autoPoints(v.texts, rec.N).map(p => ({ id: uid(), ...p }));
       /* 器具の絵から器具の印の候補も置く（部屋の名前で種類を決める。人が「これでよし」にするまで金額に入れない）。
        * 床伏図・天井図・展開図などと、同じ階の別の図面と同じ所に同じ器具がある図面では拾わない（同じ器具を何度も拾わない。Codex の測定） */
       rec.floor = floorOf(v.texts); delete rec.fxNote;
@@ -520,7 +520,9 @@ async function planView(el) {
     sh.innerHTML = `<b>${esc(markName(m))}</b>${m.auto ? `<small>（図面の${fxm ? '絵' : '文字'}から置いた印${m.why ? '：' + esc(m.why) : ''}）</small>` : ''}
       ${unk ? '<div class="note warn">種類が分からない候補です。配管・見積もりには入っていません。下で種類を選ぶと入ります。器具でなければ消してください。</div>'
         : cand ? '<div class="note warn">まだ確かめていない候補です。配管・見積もりには入っていません。合っていれば「これでよし」、違えば種類を直すか消してください。</div>' : ''}
-      ${r ? `<div class="note">${cand ? 'よしにすると：' : ''}${r.hot ? '給水・給湯' : '給水'} ${r.supply == null ? '給水元がありません' : fmt(r.supply) + 'm'}／排水（${r.drain}） ${r.drainLen == null ? 'PS がありません' : fmt(r.drainLen) + 'm'}</div>` : ''}
+      ${r ? `<div class="note">${cand ? 'よしにすると：' : ''}${r.hot ? '給水・給湯' : '給水'} ${r.supply == null ? '給水元がありません' : fmt(r.supply) + 'm'}／排水（${r.drain}） ${r.drainLen == null ? 'PS がありません' : fmt(r.drainLen) + 'm'}${r.psMatch === false ? `<br>${r.drain}が通ると書いてある PS が無いので、一番近い PS にしています` : ''}</div>` : ''}
+      ${m.type === 'ps' ? `<div class="rpick psrow">この PS に通る排水 ${DRAINS.map(d => `<label><input type="checkbox" class="psys" value="${d}"${(m.sys || []).includes(d) ? ' checked' : ''}> ${d}</label>`).join(' ')}</div>
+        <div class="note">${(m.sys || []).length ? (m.auto ? '図面の PS の横の文字から読みました。' : '') + '器具の排水は、その管が通る PS（何も選んでいない PS も）の中で一番近い所に流します。' : '何も選んでいない時は、どの排水もこの PS に流せる物として数えます。'}</div>` : ''}
       ${fxm ? `<label class="rpick">部屋 <select id="mroom"><option value="">${rooms ? (rname ? `図面から：${esc(rname)}` : '図面から：分かりません') : '図面から（探しています…）'}</option>${[...new Set([...(rooms ? rooms.rooms.map(r => r.name) : []), ...(m.room ? [m.room] : [])])].map(n => `<option${n === m.room ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
       ${cand && (!unk || okable.length) ? `<div class="row">${unk ? '' : '<button id="mok" class="on">これでよし</button>'}${okable.length > (unk ? 0 : 1) ? `<button id="mokall">種類の分かる候補を全部よしにする（${okable.length}個）</button>` : ''}</div>` : ''}
       <div class="row">${KINDS[m.type] ? `<button id="ons" class="${m.onsen ? 'on' : ''}">温泉の排水にする</button><select id="ty">${unk ? '<option value="" selected>種類を選んでください</option>' : ''}${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${!unk && k === m.type ? ' selected' : ''}>${v.name}</option>`).join('')}</select>` : ''}
@@ -530,6 +532,7 @@ async function planView(el) {
     if ($('#mokall')) $('#mokall').onclick = () => { if (!confirm(`この図面の、種類の分かる候補 ${okable.length} 個を、全部よしにしますか？配管・見積もりに入ります。${nUnk ? `\n種類が分からない候補 ${nUnk} 個は、そのまま残します。` : ''}`)) return; okable.forEach(adopt); save(); sheet(); overlay(); };
     if ($('#ons')) $('#ons').onclick = () => { m.onsen = !m.onsen; save(); sheet(); overlay(); };
     if ($('#ty')) $('#ty').onchange = e => { if (!e.target.value) return; m.type = e.target.value; adopt(m); save(); sheet(); overlay(); };
+    document.querySelectorAll('#sheet .psys').forEach(c => c.onchange = () => { const v = [...document.querySelectorAll('#sheet .psys:checked')].map(x => x.value); if (v.length) m.sys = v; else delete m.sys; save(); sheet(); overlay(); });
     if ($('#mroom')) $('#mroom').onchange = e => { if (e.target.value) m.room = e.target.value; else delete m.room; save(); sheet(); overlay(); };
     $('#mdel').onclick = () => { P.marks[f.id] = marks().filter(x => x !== m); ui.sel = null; save(); sh.hidden = true; overlay(); };
     $('#mclose').onclick = () => { ui.sel = null; sh.hidden = true; overlay(); };

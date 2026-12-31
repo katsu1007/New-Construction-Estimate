@@ -167,3 +167,5 @@ table.prices td.src a { color: var(--ink); }
 .mk-fx.auto .ring { stroke-dasharray: 5 3; }
 .sheet .rpick { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
 .sheet .rpick select { flex: 1; min-width: 0; }
+.sheet .psrow { flex-wrap: wrap; }
+.sheet .psrow label { display: inline-flex; align-items: center; gap: 4px; padding: 6px 4px; }
