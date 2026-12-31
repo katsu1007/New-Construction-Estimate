@@ -8,6 +8,8 @@ import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
 import { ringPath, tally } from './redpen.js';
+import { autoFixtures, mergeAuto } from './autofix.js';
+import { byRoom, markRoom, NO_ROOM } from './byroom.js';
 import { findSame, keepChoices } from './samefile.js';
 import { priceList, PRICE_CATS, BASE_PRICES, SYS_PIPE, bodyFor, estimate, priceCsvRows, priceCsvImport, parseCsv } from './prices.js';
 
@@ -168,7 +170,12 @@ async function analyze(p, rec, blob) {
     rec.N = (byDim && byDim.N) || byText || 50;
     rec.nFrom = byDim ? '寸法の数字から' : byText ? '図面の縮尺の文字から' : '決められなかったので 1/50 にしました';
     if (byDim && byText && byDim.N !== byText) rec.nFrom = `寸法の数字から（図面には 1/${byText} と書いてあります）`;
-    if (!(p.marks[rec.id] || []).length) p.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
+    if (!(p.marks[rec.id] || []).length) {
+      p.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
+      /* 器具の絵から器具の印の候補も置く（部屋の名前で種類を決める。人が消したり直したりする） */
+      try { const rr = findRooms(v, rec.N); roomsCache.set(rec.id + '|' + rec.N, Promise.resolve(rr)); p.marks[rec.id].push(...autoFixtures(v, rr && rr.rooms, rec.N).map(m => ({ id: uid(), ...m }))); }
+      catch (e) { console.error(e); }
+    }
   }
 }
 
@@ -313,7 +320,7 @@ async function planView(el) {
   el.innerHTML = `<div class="ptools">
       ${plans.length > 1 ? `<select id="pf">${plans.map(x => `<option value="${x.id}"${x.id === f.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
       <div class="modes">${MODES.map(([k, n]) => `<button data-mode="${k}" class="${ui.mode === k ? 'on' : ''} m-${KINDS[k] ? 'fx' : k}">${n}</button>`).join('')}</div>
-      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="rm" class="xp${ui.rooms ? ' on' : ''}">部屋</button><button id="xp" class="xp">PDF</button></div></div>
+      <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="af" class="xp">器具を拾う</button><button id="rm" class="xp${ui.rooms ? ' on' : ''}">部屋</button><button id="xp" class="xp">PDF</button></div></div>
     <p class="hint" id="hint"></p>
     <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div class="sheet" id="sheet" hidden></div><canvas class="loupe" id="loupe" hidden></canvas>`;
@@ -331,6 +338,18 @@ async function planView(el) {
   $('#zi').onclick = () => { if (!ready) return; ui.zoom = Math.min(10, ui.zoom * 1.5); draw(true); };
   $('#zo').onclick = () => { if (!ready) return; ui.zoom = Math.max(1, ui.zoom / 1.5); draw(true); };
   $('#xp').onclick = () => { if (ready) exportSheet(); };
+  /* 器具の絵から器具の印を置き直す（前に図面から置いた器具の印だけ入れ替える。人が置いた印・直した印は残す） */
+  $('#af').onclick = async () => {
+    if (!ready) return; const b = $('#af'); b.disabled = true; hint('図面の器具の絵を探しています…');
+    try {
+      const v = await vecOf(f.id), rr = v ? await roomsOf(f) : null; if (old()) return;
+      if (!v) { hint('図面の線を読めませんでした。'); return; }
+      const r = mergeAuto(marks(), autoFixtures(v, rr && rr.rooms, f.N), f.N, uid);
+      P.marks[f.id] = r.marks; ui.sel = null; $('#sheet').hidden = true; save(); overlay();
+      hint(r.added ? `図面の絵から器具の印を ${r.added} 個置きました${r.removed ? `（前に図面から置いた ${r.removed} 個は置き直しました）` : ''}。違う印はタップして、消すか種類を直してください。` : '図面の絵から器具を見つけられませんでした。図面をタップして置いてください。');
+    } catch (e) { console.error(e); if (!old()) hint('器具を探せませんでした。'); }
+    finally { if (!old()) b.disabled = false; }
+  };
   $('#rm').onclick = async () => { ui.rooms = !ui.rooms; $('#rm').classList.toggle('on', ui.rooms); if (!ready) return; if (ui.rooms) { rooms = await roomsOf(f); if (old() || !ui.rooms) return; roomSheet(); } else { $('#sheet').hidden = true; } overlay(); };
 
   let page;
@@ -380,7 +399,7 @@ async function planView(el) {
     const dots = marks().map(m => {
       const fx = !!KINDS[m.type], R = (fx ? 11 : 10) * u, cls = fx ? 'mk-fx' : `mk-${m.type}`, sel = ui.sel === m.id ? ' sel' : '';
       const label = fx ? String(++n) : m.type === 'ps' ? 'PS' : '水';
-      return `<g class="mk ${cls}${sel}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
+      return `<g class="mk ${cls}${sel}${fx && m.auto ? ' auto' : ''}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
     }).join('');
     const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
     let roomSvg = '';
@@ -485,12 +504,17 @@ async function planView(el) {
     if (!m) { sh.hidden = true; return; }
     const r = pipeRuns(marks(), f.N).rows.find(x => x.id === m.id);
     sh.hidden = false;
-    sh.innerHTML = `<b>${esc(markName(m))}</b>${m.auto ? '<small>（図面の文字から置いた印）</small>' : ''}
+    const fxm = !!KINDS[m.type], rname = fxm && rooms ? markRoom({ ...m, room: null }, rooms.rooms, f.N) : null;
+    if (fxm && !rooms) roomsOf(f).then(r => { if (old() || !r) return; rooms = r; if (ui.sel === m.id && !$('#sheet').hidden) sheet(); });
+    sh.innerHTML = `<b>${esc(markName(m))}</b>${m.auto ? `<small>（図面の${fxm ? '絵' : '文字'}から置いた印${m.why ? '：' + esc(m.why) : ''}）</small>` : ''}
       ${r ? `<div class="note">${r.hot ? '給水・給湯' : '給水'} ${r.supply == null ? '給水元がありません' : fmt(r.supply) + 'm'}／排水（${r.drain}） ${r.drainLen == null ? 'PS がありません' : fmt(r.drainLen) + 'm'}</div>` : ''}
+      ${fxm ? `<label class="rpick">部屋 <select id="mroom"><option value="">${rooms ? (rname ? `図面から：${esc(rname)}` : '図面から：分かりません') : '図面から（探しています…）'}</option>${[...new Set([...(rooms ? rooms.rooms.map(r => r.name) : []), ...(m.room ? [m.room] : [])])].map(n => `<option${n === m.room ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
       <div class="row">${KINDS[m.type] ? `<button id="ons" class="${m.onsen ? 'on' : ''}">温泉の排水にする</button><select id="ty">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === m.type ? ' selected' : ''}>${v.name}</option>`).join('')}</select>` : ''}
       <button id="mdel" class="danger">消す</button><button id="mclose" class="ghost">閉じる</button></div>`;
-    if ($('#ons')) $('#ons').onclick = () => { m.onsen = !m.onsen; save(); sheet(); overlay(); };
-    if ($('#ty')) $('#ty').onchange = e => { m.type = e.target.value; save(); sheet(); overlay(); };
+    const mine = () => { delete m.auto; delete m.why; };       // 人が直した印は、置き直しても消さない
+    if ($('#ons')) $('#ons').onclick = () => { m.onsen = !m.onsen; mine(); save(); sheet(); overlay(); };
+    if ($('#ty')) $('#ty').onchange = e => { m.type = e.target.value; mine(); save(); sheet(); overlay(); };
+    if ($('#mroom')) $('#mroom').onchange = e => { if (e.target.value) m.room = e.target.value; else delete m.room; mine(); save(); sheet(); overlay(); };
     $('#mdel').onclick = () => { P.marks[f.id] = marks().filter(x => x !== m); ui.sel = null; save(); sh.hidden = true; overlay(); };
     $('#mclose').onclick = () => { ui.sel = null; sh.hidden = true; overlay(); };
   }
@@ -576,6 +600,8 @@ function sumView(el) {
       ${Object.entries(cmp).map(([k, c]) => `<tr><td>${KINDS[k].name}</td><td class="n">${anyEq ? c.eq : '—'}</td><td class="n">${tally(c.plan, 3)}${c.plan}</td><td>${anyEq && c.eq !== c.plan ? '<span class="warn">合っていません</span>' : ''}</td></tr>`).join('')}
     </tbody></table></div><p class="note">器具表の数は「1部屋の数 × 部屋の数」、平面図は入れた平面図すべての印の数です。平面図が全部の部屋の分そろっていない時は合いません。</p>` : ''}
 
+    <h2>部屋ごと（平面図の印から）</h2><div id="byroom"><p class="note">部屋を探しています…</p></div>
+
     <h2>配管の目安（平面図から）</h2>
     <p class="note">給水・給湯は一番近い給水元から、排水は一番近い PS まで、縦と横の距離を足した長さです。天井裏・床下・立ち上がりの分は入っていません。</p>
     ${plans.map(p => `<h3>${esc(p.f.name)}<small>1/${p.f.N}</small></h3>${p.rows.length ? `<div class="tw"><table class="sum"><thead><tr><th>#</th><th>器具</th><th>給水・給湯</th><th>排水</th></tr></thead><tbody>
@@ -599,12 +625,32 @@ function sumView(el) {
     </tbody></table></div>
     <p class="note">器具の本体は、品番が単価表と合えばその品目、合わなければ器具の種類で当てています。違う時は品目を選び直してください。取付の手間・接続部材は器具の種類ごとにまとめています。配管の長さは目安なので、金額も目安です。継手・支持金具は入っていません。${est.zero ? `<span class="warn">値段の無い品目が ${est.zero} 行あります。単価表で値段を入れてください。</span>` : ''}</p>` : '<p class="note">器具か配管の長さが入ると、ここに金額が出ます。</p>'}
     <button id="csv" class="primary">表計算の形（CSV）で書き出す</button></section>`;
+  /* 部屋ごと：図面から部屋を探してから出す（図面を読むのに少しかかる） */
+  let roomRows = null;
+  (async () => {
+    const rs = await Promise.all(plans.map(p => roomsOf(p.f).catch(() => null)));
+    const box = el.querySelector('#byroom'); if (!box || !box.isConnected) return;
+    roomRows = byRoom({ plans: plans.map((p, i) => ({ key: p.f.id, name: p.f.name, marks: p.marks, rows: p.rows, rooms: rs[i] && rs[i].rooms, N: p.f.N })), list, equip, pipeSel: sel });
+    if (!roomRows.length) { box.innerHTML = '<p class="note">器具の印がまだありません。③平面図 で置いてください。</p>'; return; }
+    const many = plans.length > 1, sum = k => roomRows.reduce((t, g) => t + g[k], 0);
+    box.innerHTML = `<div class="tw"><table class="sum"><thead><tr>${many ? '<th>図面</th>' : ''}<th>部屋</th><th>器具</th><th>器具の金額</th><th>配管</th><th>配管の金額</th><th>合計</th></tr></thead><tbody>
+      ${roomRows.map(g => `<tr>${many ? `<td>${esc(g.plan)}</td>` : ''}<td>${g.room === NO_ROOM ? `<span class="warn">${NO_ROOM}</span>` : esc(g.room)}</td>
+        <td>${Object.entries(g.n).map(([k, c]) => `${KINDS[k].name} ${c}`).join('・')}</td><td class="n">${yen(g.fx)}</td>
+        <td>${Object.entries(g.pipe).filter(([, v]) => v > 0).map(([s2, v]) => `${s2} ${fmt(v)}m`).join('・') || '—'}</td><td class="n">${yen(g.pipeAmt)}</td><td class="n"><b>${yen(g.total)}</b></td></tr>`).join('')}
+      <tr class="tot"><td colspan="${many ? 3 : 2}">合計（${sum('count')} 個）</td><td class="n">${yen(sum('fx'))}</td><td></td><td class="n">${yen(sum('pipeAmt'))}</td><td class="n">${yen(sum('total'))}</td></tr>
+    </tbody></table></div>
+    <p class="note">③平面図 の器具の印を、図面から探した部屋に分けました。部屋が違う時は、③平面図 で印をタップして部屋を選び直してください。器具の金額は、1個あたり「本体＋接続部材＋取付の手間」（本体は、器具表に同じ種類の器具があればその品目）です。下の見積もりは器具表の数で計算するので、合わない時があります。継手・支持金具は入っていません。</p>`;
+  })();
   el.querySelectorAll('[data-pipe]').forEach(i => i.onchange = () => { const [s, k] = i.dataset.pipe.split('|'); (P.pipeSel[s] || (P.pipeSel[s] = {}))[k] = i.value; save(); sumView(el); });
   el.querySelectorAll('[data-body]').forEach(i => i.onchange = () => { const r = P.equip.find(x => x.id === i.dataset.body); if (r) { r.priceId = i.value; save(); sumView(el); } });
   $('#csv').onclick = () => {
     const L = [];
     L.push(['器具（衛生器具表から）'], ['場所', '器具', 'メーカー', '品番', '温泉に使う', '1部屋の数', '部屋の数', '合計']);
     equip.forEach(r => L.push([jaPart(r.loc), jaPart(r.item), jaPart(r.maker), r.code, isOnsen(r) ? '○' : '', r.qty, r.rooms, r.total]));
+    if (roomRows && roomRows.length) {
+      L.push([], ['部屋ごと（平面図の印から）'], ['図面', '部屋', '器具', '器具の数', '器具の金額', '配管の長さ（m）', '配管の金額', '合計']);
+      roomRows.forEach(g => L.push([g.plan, g.room, Object.entries(g.n).map(([k, c]) => `${KINDS[k].name} ${c}`).join('・'), g.count, g.fx, Object.entries(g.pipe).filter(([, v]) => v > 0).map(([s2, v]) => `${s2} ${fmt(v)}`).join('・'), g.pipeAmt, g.total]));
+    }
     L.push([], ['配管の目安（m）'], ['図面', '#', '器具', '給水・給湯', '排水の種類', '排水']);
     plans.forEach(p => p.rows.forEach((r, i) => L.push([p.f.name, i + 1, r.name, fmt(r.supply), r.drain, fmt(r.drainLen)])));
     L.push([], ['見積もり（税抜・目安）'], ['分け', '品名', '規格', '品番', 'メモ', '数', '単位', '単価', '金額']);
