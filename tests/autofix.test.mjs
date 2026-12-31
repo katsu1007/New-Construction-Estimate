@@ -1,7 +1,7 @@
 /* 器具の自動拾い・部屋ごとの集計のテスト（作った点・丸・部屋だけ。図面の正解ではない） */
 import assert from 'node:assert/strict';
 import { autoFixtures, mergeAuto, kindOfText, roomAt, arcGroups, sheetRole, floorOf, dupOf } from '../js/autofix.js';
-import { isCandidate, adopted, pipeRuns } from '../js/takeoff.js';
+import { isCandidate, adopted, pipeRuns, isUnknown, adopt } from '../js/takeoff.js';
 import { byRoom, markRoom, NO_ROOM } from '../js/byroom.js';
 
 const N = 50, k = 25.4 / 72 * N, pt = mm => mm / k;   // 1/50 の図面で mm → ポイント
@@ -141,6 +141,30 @@ const bowl = (x, y) => Array.from({ length: 12 }, (_, i) => ({ x: pt(x + 100 * M
   assert.deepEqual(ms.filter(isCandidate).map(m => m.id), ['a']);
   assert.deepEqual(adopted(ms).map(m => m.id), ['s', 'p', 'b']);                // PS・給水元は図面から置いても入れる
   assert.deepEqual(pipeRuns(adopted(ms), N).rows.map(r => r.id), ['b']);
+}
+{ // 種類が分からない候補には unk が付く（人が種類を選ぶまで採用にできない）。種類の分かる候補には付かない
+  const t = autoFixtures({ arcs: circle(700, 1500, 20), texts: [] }, [sq('トイレ', 0, 0, 1500, 2000)], N);
+  assert.ok(t.every(m => m.type === 'other' && isUnknown(m)));
+  const b = autoFixtures({ arcs: [...circle(500, 500, 20), ...circle(3500, 3500, 20)], texts: [] }, [sq('浴室', 0, 0, 4000, 4000)], N);
+  assert.ok(b.length === 2 && b.every(isUnknown));
+  const w = autoFixtures({ arcs: circle(1000, 1000, 20), texts: [] }, [sq('洗面・洗濯室', 0, 0, 3000, 2000)], N);
+  assert.ok(w.every(isUnknown));
+  const ok = autoFixtures({ arcs: circle(1000, 1000, 20), texts: [] }, [sq('洗面所', 0, 0, 3000, 2000)], N);
+  assert.ok(ok.length === 1 && !isUnknown(ok[0]));
+  // 採用すると札が全部外れる
+  const m = adopt({ type: 'wc', auto: true, why: 'x', unk: true });
+  assert.deepEqual(m, { type: 'wc' }); assert.ok(!isCandidate(m));
+}
+{ // 種類が分からない物・部屋も文字も違う物は、近くてもまとめない
+  const texts = [{ t: 'mini bar', x: pt(10000), y: pt(10500), h: 5 }];
+  const fx = autoFixtures({ arcs: [...circle(10000, 10000, 20), ...circle(10400, 10000, 20)], texts }, [], N);   // 40cm 離れた丸2つ（部屋の外・同じ文字から）→ 1つ
+  assert.equal(fx.length, 1);
+  const fx3 = autoFixtures({ arcs: [...circle(10000, 10000, 20), ...circle(10400, 10000, 20)], texts: [...texts, { t: 'キッチン', x: pt(10400), y: pt(9600), h: 5 }] }, [], N);   // 別の文字から → 2つ
+  assert.equal(fx3.length, 2);
+  const t2 = autoFixtures({ arcs: [...circle(300, 1500, 20), ...circle(700, 1500, 20)], texts: [] }, [sq('トイレ', 0, 0, 1500, 2000)], N);   // トイレの中の分からない丸2つ
+  assert.equal(t2.length, 2);
+  const b2 = autoFixtures({ arcs: [...circle(500, 1000, 20), ...circle(1000, 1000, 20)], texts: [] }, [sq('洗面所', 0, 0, 3000, 2000)], N);   // 同じ部屋の洗面器 50cm はまとめる
+  assert.equal(b2.length, 1);
 }
 console.log('autofix.test.mjs ok');
 { // 図面から置いた時に決めた部屋（rm）。部屋の外と決めた物は、近くの部屋に入れない

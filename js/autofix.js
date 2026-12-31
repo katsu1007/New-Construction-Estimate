@@ -7,7 +7,7 @@
  *  2) 排水口の丸：小さい丸（実寸で半径 8〜45mm）。同じ所の二重丸・近く（15cm 以内）の丸は1つにまとめる
  *  3) どの器具かは、丸がある部屋の名前で決める（洗面→洗面器、浴室→浴槽、キッチン・バー→流し台、洗濯→洗濯機）。
  *     部屋の名前で決まらない時は、近く（1.5m 以内）の文字
- * 種類を決めない（そのほか）にする所：部屋の名前に器具が2つ以上（洗面・洗濯室）／トイレの中の丸で、便器が見つからないか便器に近い
+ * 種類を決めない（unk: true。人が種類を選ぶまで「これでよし」にできない）所：部屋の名前に器具が2つ以上（洗面・洗濯室）／トイレの中の丸で、便器が見つからないか便器に近い
  *   （手洗器か便器のタンクか分からない）／浴室の中に丸が2つ以上（どれが浴槽か水栓か分からない）
  * 置かない所：部屋の名前も近くの文字も無い丸（家具・照明・椅子の丸）／1重の丸で同じ大きさの物が12個以上（寸法の点・模様）／便器の 40cm 以内の丸
  * 浴室なのに丸が無い時は、部屋の真ん中に浴槽を1つ置く。
@@ -106,35 +106,38 @@ export function autoFixtures(v, rooms, N) {
   clusters(circ, pt(150)).forEach(c => {
     /* 部屋の中なら部屋の名前。部屋の外なら近くの文字、無ければ 50cm 以内の部屋（壁に付けた台の上の器具） */
     const p = mid(c), inRoom = roomAt(p, R);
-    let room = inRoom, ks = roomKinds(room), why = room ? `部屋「${room.name}」の中の丸` : '';
-    if (!ks.length) { const t = nearText(p, inRoom); if (t) { ks = t.kinds; why = `近くの文字「${t.t}」と丸`; } }
+    let room = inRoom, ks = roomKinds(room), why = room ? `部屋「${room.name}」の中の丸` : '', tx = null;
+    if (!ks.length) { const t = nearText(p, inRoom); if (t) { ks = t.kinds; tx = t; why = `近くの文字「${t.t}」と丸`; } }
     if (!ks.length && !inRoom) { room = roomAt(p, R, pt(500)); ks = roomKinds(room); if (ks.length) why = `部屋「${room.name}」のすぐ外の丸`; }
     if (!ks.length) return;
-    let kind = ks[0];
-    if (ks.length > 1) { kind = 'other'; why += '（名前に器具が2つ以上あるので、種類が分かりません）'; }   // 「洗面・洗濯室」など
+    let kind = ks[0], unk = false;
+    if (ks.length > 1) { kind = 'other'; unk = true; why += '（名前に器具が2つ以上あるので、種類が分かりません）'; }   // 「洗面・洗濯室」など
     else if (kind === 'wc') {
       /* トイレの中の丸：便器が見つかっていて、そこから 60cm 以上離れていれば手洗器。そうでなければ便器のタンクの丸かもしれないので種類を決めない */
       const w = wcs.filter(m => m.room === room).map(m => Math.hypot(m.x - p.x, m.y - p.y));
       if (w.length && Math.min(...w) < pt(400)) return;          // 便器の一部
       if (w.length && Math.min(...w) >= pt(600)) kind = 'hand';
-      else { kind = 'other'; why += '（手洗器か便器のタンクか分かりません）'; }
+      else { kind = 'other'; unk = true; why += '（手洗器か便器のタンクか分かりません）'; }
     }
     const onsen = ONSEN_RE.test(String(room ? room.name : '')) || !!room && texts.some(t => ONSEN_RE.test(t.t) && roomAt(t, R, pt(500)) === room);
-    out.push({ type: kind, x: p.x, y: p.y, room, why, onsen, n: c.length });
+    out.push({ type: kind, x: p.x, y: p.y, room, why, onsen, n: c.length, unk, tx });
   });
   /* 3) 同じ部屋の同じ種類で 60cm 以内は1つに。浴室に丸が2つ以上ある時は、どれが浴槽か決めない */
   const keep = [];
-  out.forEach(m => { if (!keep.some(o => o.room === m.room && o.type === m.type && Math.hypot(o.x - m.x, o.y - m.y) < pt(600))) keep.push(m); });
+  /* 種類が分からない物と、部屋も決め手の文字も違う物は、近くても別の器具かもしれないのでまとめない（Codex の再測定で、洗面の候補が1つ消えていた）。
+   * 部屋の外でも、同じ文字（「mini bar」など）から決めた物は同じ器具と見る */
+  const same = (o, m) => !m.unk && !o.unk && o.type === m.type && (m.room ? o.room === m.room : !!m.tx && o.tx === m.tx) && Math.hypot(o.x - m.x, o.y - m.y) < pt(600);
+  out.forEach(m => { if (!keep.some(o => same(o, m))) keep.push(m); });
   const baths = keep.filter(m => m.type === 'bath');
   baths.forEach(m => {
-    if (m.room && baths.some(o => o !== m && o.room === m.room)) { m.type = 'other'; m.why += '（浴室の中に丸が2つ以上あって、どれが浴槽か水栓か分かりません）'; }
+    if (m.room && baths.some(o => o !== m && o.room === m.room)) { m.type = 'other'; m.unk = true; m.why += '（浴室の中に丸が2つ以上あって、どれが浴槽か水栓か分かりません）'; }
   });
   /* 4) 浴室なのに何も無い時は、部屋の真ん中に浴槽 */
   R.filter(r => roomKinds(r).length === 1 && roomKinds(r)[0] === 'bath' && !keep.some(m => m.room === r)).forEach(r => {
     const [x, y] = centroidOf(r.poly);
     keep.push({ type: 'bath', x, y, room: r, why: `部屋「${r.name}」の名前（絵が見つからないので部屋の真ん中）`, onsen: ONSEN_RE.test(r.name) });
   });
-  return keep.map(({ type, x, y, why, onsen, room }) => ({ type, x, y, auto: true, why, rm: room ? room.name : '', ...(onsen ? { onsen: true } : {}) }));   // rm：図面から決めた部屋（無ければ ''）
+  return keep.map(({ type, x, y, why, onsen, room, unk }) => ({ type, x, y, auto: true, why, rm: room ? room.name : '', ...(unk ? { unk: true } : {}), ...(onsen ? { onsen: true } : {}) }));   // rm：図面から決めた部屋（無ければ ''）
 }
 
 /* 前に図面から置いた器具の印を、新しい候補に入れ替える。人が置いた印・直した印（auto が無い物）は残し、その近く（30cm）には置かない */
