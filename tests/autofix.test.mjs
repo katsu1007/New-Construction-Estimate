@@ -1,6 +1,7 @@
 /* 器具の自動拾い・部屋ごとの集計のテスト（作った点・丸・部屋だけ。図面の正解ではない） */
 import assert from 'node:assert/strict';
-import { autoFixtures, mergeAuto, kindOfText, roomAt, arcGroups } from '../js/autofix.js';
+import { autoFixtures, mergeAuto, kindOfText, roomAt, arcGroups, sheetRole, floorOf, dupOf } from '../js/autofix.js';
+import { isCandidate, adopted, pipeRuns } from '../js/takeoff.js';
 import { byRoom, markRoom, NO_ROOM } from '../js/byroom.js';
 
 const N = 50, k = 25.4 / 72 * N, pt = mm => mm / k;   // 1/50 の図面で mm → ポイント
@@ -37,11 +38,43 @@ const bowl = (x, y) => Array.from({ length: 12 }, (_, i) => ({ x: pt(x + 100 * M
   const bath = fx.find(m => m.type === 'bath');               // 浴室は絵が無いので部屋の真ん中
   assert.ok(Math.abs(bath.x - pt(7000)) < 1e-6 && Math.abs(bath.y - pt(1000)) < 1e-6);
 }
-{ // 浴室の2つ目の丸はシャワー・水栓、温泉の部屋は温泉
+{ // 浴室に丸が2つ以上ある時は種類を決めない（どれが浴槽か水栓か分からない）、温泉の部屋は温泉。描いた順を逆にしても同じ
   const rooms = [sq('屋外温泉', 0, 0, 4000, 4000)];
-  const fx = autoFixtures({ arcs: [...circle(500, 500, 20), ...circle(3500, 3500, 20)], texts: [] }, rooms, N);
-  assert.deepEqual(fx.map(m => m.type).sort(), ['bath', 'tap']);
+  const arcs = [...circle(500, 500, 20), ...circle(3500, 3500, 20)];
+  const fx = autoFixtures({ arcs, texts: [] }, rooms, N);
+  assert.deepEqual(fx.map(m => m.type).sort(), ['other', 'other']);
   assert.ok(fx.every(m => m.onsen));
+  assert.deepEqual(autoFixtures({ arcs: circle(500, 500, 20), texts: [] }, rooms, N).map(m => m.type), ['bath']);   // 1つだけなら浴槽
+  assert.deepEqual(autoFixtures({ arcs: [...arcs].reverse(), texts: [] }, rooms, N), fx);
+}
+{ // 描いた順を変えても結果が同じ（上の部屋ごとの例も、弧を混ぜて確かめる）
+  const rooms = [sq('洗面所', 0, 0, 3000, 2000), sq('トイレ', 4000, 0, 1500, 2000), sq('浴室', 6000, 0, 2000, 2000)];
+  const arcs = [...circle(1000, 1000, 20), ...circle(1000, 1000, 30), ...bowl(4700, 1000), ...circle(5200, 1800, 25), ...circle(6500, 500, 20), ...circle(7500, 1500, 20)];
+  const a = autoFixtures({ arcs, texts: [] }, rooms, N);
+  const mixed = arcs.map((x, i) => [((i * 7919) % 101), x]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
+  assert.deepEqual(autoFixtures({ arcs: mixed, texts: [] }, rooms, N), a);
+  assert.deepEqual(autoFixtures({ arcs: [...arcs].reverse(), texts: [] }, rooms, N), a);
+}
+{ // トイレの中の丸：便器が見つからない時は種類を決めない（便器のタンクの丸かもしれない）
+  const rooms = [sq('トイレ', 0, 0, 1500, 2000)];
+  const fx = autoFixtures({ arcs: circle(700, 1500, 20), texts: [] }, rooms, N);
+  assert.deepEqual(fx.map(m => m.type), ['other']);
+  assert.match(fx[0].why, /タンク/);
+  // 便器から 40〜60cm の丸も決めない
+  const fx2 = autoFixtures({ arcs: [...bowl(700, 800), ...circle(700, 1300, 20)], texts: [] }, rooms, N);
+  assert.deepEqual(fx2.map(m => m.type).sort(), ['other', 'wc']);
+}
+{ // 部屋の名前に器具が2つ以上（洗面・洗濯室）は種類を決めない。日本語の「ミニバー」も流し台
+  const fx = autoFixtures({ arcs: circle(1000, 1000, 20), texts: [] }, [sq('洗面・洗濯室', 0, 0, 3000, 2000)], N);
+  assert.deepEqual(fx.map(m => m.type), ['other']);
+  assert.equal(kindOfText('ミニバー'), 'sink');
+}
+{ // 何重もの丸（排水口）は、同じ物が12個以上並んでいても残す。1重の丸だけ外す
+  const rooms = [sq('洗面所', 0, 0, 20000, 2000)];
+  const arcs = []; for (let i = 0; i < 13; i++) arcs.push(...circle(700 + i * 1500, 1000, 20), ...circle(700 + i * 1500, 1000, 32));
+  assert.equal(autoFixtures({ arcs, texts: [] }, rooms, N).length, 13);
+  const one = []; for (let i = 0; i < 13; i++) one.push(...circle(700 + i * 1500, 1000, 20));
+  assert.equal(autoFixtures({ arcs: one, texts: [] }, rooms, N).length, 0);
 }
 { // 部屋の外の丸は、近くの文字で決める。同じ大きさの丸がたくさんある時（寸法の点）は使わない
   const texts = [{ t: 'mini bar', x: pt(10000), y: pt(10500), h: 5 }];
@@ -84,6 +117,30 @@ const bowl = (x, y) => Array.from({ length: 12 }, (_, i) => ({ x: pt(x + 100 * M
   // 器具表に同じ種類の行があれば、その品目の値段
   const g2 = byRoom({ plans: [{ key: 'f', name: '1F', marks: [marks[0]], rows: [], rooms, N }], list: [...list, { id: 'my-wc', price: 999 }], equip: [{ kind: 'wc', priceId: 'my-wc' }] });
   assert.equal(g2[0].fx, 999 + 10 + 1);
+}
+{ // 床伏図・天井図などは拾わない図面、平面図は拾う
+  const T = s => [{ t: s }];
+  assert.equal(sheetRole(T('1階床伏図')), 'ref');
+  assert.equal(sheetRole(T('2階天井伏図')), 'ref');
+  assert.equal(sheetRole(T('2階展開図キープラン')), 'ref');
+  assert.equal(sheetRole(T('1階平面図')), 'plan');
+  assert.equal(sheetRole([{ t: '1階平面図' }, { t: '天井伏図による' }]), 'plan');   // 平面図と書いてあれば平面図
+  assert.equal(sheetRole([{ t: '天井伏図参照' }]), null);                           // 注記は見ない
+  assert.equal(sheetRole([]), null);
+  assert.equal(floorOf(T('2階平面図')), '2'); assert.equal(floorOf(T('B1F 平面図')), 'B1'); assert.equal(floorOf(T('平面図')), null);
+}
+{ // 同じ階の別の図面に同じ所の候補がもうある時だけ重なりと見る（階が分からない時は見ない）
+  const f = [{ type: 'wc', x: 0, y: 0 }, { type: 'basin', x: pt(2000), y: 0 }, { type: 'bath', x: pt(5000), y: 0 }];
+  const same = [{ type: 'wc', x: pt(100), y: 0 }, { type: 'basin', x: pt(2050), y: 0 }];
+  assert.equal(dupOf(f, [{ name: 'A', floor: '1', marks: same }], N).name, 'A');
+  assert.equal(dupOf(f, [{ name: 'A', floor: null, marks: same }], N), null);
+  assert.equal(dupOf(f, [{ name: 'A', floor: '1', marks: [{ type: 'wc', x: pt(100), y: 0 }] }], N), null);
+}
+{ // 確かめていない候補は、配管に入れない
+  const ms = [{ id: 's', type: 'src', x: 0, y: 0 }, { id: 'p', type: 'ps', x: 0, y: 0, auto: true }, { id: 'a', type: 'wc', x: pt(1000), y: 0, auto: true }, { id: 'b', type: 'wc', x: pt(2000), y: 0 }];
+  assert.deepEqual(ms.filter(isCandidate).map(m => m.id), ['a']);
+  assert.deepEqual(adopted(ms).map(m => m.id), ['s', 'p', 'b']);                // PS・給水元は図面から置いても入れる
+  assert.deepEqual(pipeRuns(adopted(ms), N).rows.map(r => r.id), ['b']);
 }
 console.log('autofix.test.mjs ok');
 { // 図面から置いた時に決めた部屋（rm）。部屋の外と決めた物は、近くの部屋に入れない

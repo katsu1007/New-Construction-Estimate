@@ -3,12 +3,12 @@
 import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES, pdfLib } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } from './eqlist.js';
-import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf } from './takeoff.js';
+import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
 import { ringPath, tally } from './redpen.js';
-import { autoFixtures, mergeAuto } from './autofix.js';
+import { autoFixtures, mergeAuto, sheetRole, floorOf, dupOf } from './autofix.js';
 import { byRoom, markRoom, NO_ROOM } from './byroom.js';
 import { findSame, keepChoices } from './samefile.js';
 import { priceList, PRICE_CATS, BASE_PRICES, SYS_PIPE, bodyFor, estimate, priceCsvRows, priceCsvImport, parseCsv } from './prices.js';
@@ -115,7 +115,7 @@ function pricesView() {
 
 /* ---------- 案件の一覧 ---------- */
 /* 案件に置いた器具の印を、種類ごとに数える */
-const countMarks = p => { const c = {}; (p.files || []).filter(f => f.kind === 'plan').forEach(f => ((p.marks || {})[f.id] || []).forEach(m => { if (KINDS[m.type]) c[m.type] = (c[m.type] || 0) + 1; })); return c; };
+const countMarks = p => { const c = {}; (p.files || []).filter(f => f.kind === 'plan').forEach(f => adopted((p.marks || {})[f.id]).forEach(m => { if (KINDS[m.type]) c[m.type] = (c[m.type] || 0) + 1; })); return c; };
 /* 平面図の1枚目に、置いた印の赤丸を重ねて出す */
 async function paintSheet(box, p, big) {
   const f = (p.files || []).find(x => x.kind === 'plan'); if (!f) return;
@@ -126,7 +126,7 @@ async function paintSheet(box, p, big) {
     const cv = document.createElement('canvas'); cv.width = Math.round(vp.width * s * dpr); cv.height = Math.round(vp.height * s * dpr); cv.style.width = vp.width * s + 'px';
     await page.render({ canvasContext: cv.getContext('2d'), viewport: page.getViewport({ scale: s * dpr }) }).promise;
     if (!box.isConnected) return;
-    const R = (big ? 11 : 4.5) / s, ms = ((p.marks || {})[f.id] || []).filter(m => KINDS[m.type]);
+    const R = (big ? 11 : 4.5) / s, ms = adopted((p.marks || {})[f.id]).filter(m => KINDS[m.type]);   // 確かめていない候補は数えない
     const rings = ms.map((m, i) => { const [x, y] = vp.convertToViewportPoint(m.x, m.y); return `<path transform="translate(${x.toFixed(1)},${y.toFixed(1)})" d="${ringPath(R, i)}"/>`; }).join('');
     box.innerHTML = ''; box.append(cv); box.insertAdjacentHTML('beforeend', `<svg viewBox="0 0 ${vp.width} ${vp.height}" class="rings" aria-hidden="true">${rings}</svg>`);
   } catch (e) { console.warn('図面の絵を出せませんでした', e); }
@@ -172,9 +172,19 @@ async function analyze(p, rec, blob) {
     if (byDim && byText && byDim.N !== byText) rec.nFrom = `寸法の数字から（図面には 1/${byText} と書いてあります）`;
     if (!(p.marks[rec.id] || []).length) {
       p.marks[rec.id] = autoPoints(v.texts).map(p => ({ id: uid(), ...p }));
-      /* 器具の絵から器具の印の候補も置く（部屋の名前で種類を決める。人が消したり直したりする） */
-      try { const rr = findRooms(v, rec.N); roomsCache.set(rec.id + '|' + rec.N, Promise.resolve(rr)); p.marks[rec.id].push(...autoFixtures(v, rr && rr.rooms, rec.N).map(m => ({ id: uid(), ...m }))); }
-      catch (e) { console.error(e); }
+      /* 器具の絵から器具の印の候補も置く（部屋の名前で種類を決める。人が「これでよし」にするまで金額に入れない）。
+       * 床伏図・天井図・展開図などと、同じ階の別の図面と同じ所に同じ器具がある図面では拾わない（同じ器具を何度も拾わない。Codex の測定） */
+      rec.floor = floorOf(v.texts); delete rec.fxNote;
+      try {
+        if (sheetRole(v.texts) === 'ref') rec.fxNote = '床伏図・天井図などと見て、器具は拾っていません。拾う時は ③平面図 の「器具を拾う」を押してください';
+        else {
+          const rr = findRooms(v, rec.N); roomsCache.set(rec.id + '|' + rec.N, Promise.resolve(rr));
+          const found = autoFixtures(v, rr && rr.rooms, rec.N);
+          const dup = dupOf(found, p.files.filter(o => o.kind === 'plan' && o.id !== rec.id && o.floor && o.floor === rec.floor).map(o => ({ name: o.name, floor: o.floor, marks: p.marks[o.id] || [] })), rec.N);
+          if (dup) rec.fxNote = `「${dup.name}」と同じ階の同じ所に同じ器具があるので、拾っていません。拾う時は ③平面図 の「器具を拾う」を押してください`;
+          else p.marks[rec.id].push(...found.map(m => ({ id: uid(), ...m })));
+        }
+      } catch (e) { console.error(e); }
     }
   }
 }
@@ -201,7 +211,7 @@ function filesView(el) {
       ${f.kind === 'plan' ? `<label>縮尺 1/<select data-k="N">${PDF_SCALES.map(n => `<option${n === f.N ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}
       ${f.kind === 'eq' ? `<label>部屋の数 <input type="number" min="1" step="1" data-k="rooms" value="${f.rooms || 1}"></label>` : ''}
       <button class="ghost" data-k="del">消す</button></div>
-      ${f.kind === 'plan' ? `<small class="note">縮尺：${esc(f.nFrom || '')}</small>` : ''}
+      ${f.kind === 'plan' ? `<small class="note">縮尺：${esc(f.nFrom || '')}</small>${f.fxNote ? `<small class="note">${esc(f.fxNote)}</small>` : ''}` : ''}
       ${f.kind === 'other' ? '<small class="note">平面図でも衛生器具表でもないと見て、使わないにしました。平面図なら選び直してください。</small>' : ''}
       ${f.kind === 'eq' ? `<small class="note">器具 ${(P.equip || []).filter(r => r.fileId === f.id).length} 件を読みました。表の数は1部屋あたりとして、部屋の数をかけます。</small>` : ''}
     </li>`).join('')}</ul>
@@ -314,7 +324,7 @@ async function planView(el) {
   const my = ++planTurn, old = () => my !== planTurn || !el.isConnected;
   const plans = P.files.filter(f => f.kind === 'plan');
   if (!plans.length) { el.innerHTML = '<p class="pad note">平面図がありません。①図面 で平面図の PDF を入れてください。</p>'; return; }
-  if (!plans.some(f => f.id === ui.planFile)) ui.planFile = plans[0].id;
+  if (!plans.some(f => f.id === ui.planFile)) ui.planFile = (plans.find(f => !f.fxNote) || plans[0]).id;   // 最初は、床伏図・天井図などでない平面図
   const f = plans.find(x => x.id === ui.planFile);
   P.dims = P.dims || {};
   el.innerHTML = `<div class="ptools">
@@ -383,7 +393,7 @@ async function planView(el) {
   function overlay() {
     const ov = $('#ov'); if (!ov) return;
     const u = pxPt(), up = (x, y) => `translate(${x.toFixed(2)},${y.toFixed(2)}) scale(1,-1)`;
-    const { rows } = pipeRuns(marks(), f.N);
+    const { rows } = pipeRuns(adopted(marks()), f.N);      // 確かめていない候補は、配管の点線も出さない
     const byId = Object.fromEntries(marks().map(m => [m.id, m]));
     const path = pts => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
     let lines = '';
@@ -502,16 +512,21 @@ async function planView(el) {
       return;
     }
     if (!m) { sh.hidden = true; return; }
-    const r = pipeRuns(marks(), f.N).rows.find(x => x.id === m.id);
+    const cand = isCandidate(m), nCand = marks().filter(isCandidate).length;
+    const r = pipeRuns(cand ? [...adopted(marks()), m] : adopted(marks()), f.N).rows.find(x => x.id === m.id);
     sh.hidden = false;
     const fxm = !!KINDS[m.type], rname = fxm && rooms ? markRoom({ ...m, room: null }, rooms.rooms, f.N) : null;
     if (fxm && !rooms) roomsOf(f).then(r => { if (old() || !r) return; rooms = r; if (ui.sel === m.id && !$('#sheet').hidden) sheet(); });
     sh.innerHTML = `<b>${esc(markName(m))}</b>${m.auto ? `<small>（図面の${fxm ? '絵' : '文字'}から置いた印${m.why ? '：' + esc(m.why) : ''}）</small>` : ''}
-      ${r ? `<div class="note">${r.hot ? '給水・給湯' : '給水'} ${r.supply == null ? '給水元がありません' : fmt(r.supply) + 'm'}／排水（${r.drain}） ${r.drainLen == null ? 'PS がありません' : fmt(r.drainLen) + 'm'}</div>` : ''}
+      ${cand ? '<div class="note warn">まだ確かめていない候補です。配管・見積もりには入っていません。合っていれば「これでよし」、違えば種類を直すか消してください。</div>' : ''}
+      ${r ? `<div class="note">${cand ? 'よしにすると：' : ''}${r.hot ? '給水・給湯' : '給水'} ${r.supply == null ? '給水元がありません' : fmt(r.supply) + 'm'}／排水（${r.drain}） ${r.drainLen == null ? 'PS がありません' : fmt(r.drainLen) + 'm'}</div>` : ''}
       ${fxm ? `<label class="rpick">部屋 <select id="mroom"><option value="">${rooms ? (rname ? `図面から：${esc(rname)}` : '図面から：分かりません') : '図面から（探しています…）'}</option>${[...new Set([...(rooms ? rooms.rooms.map(r => r.name) : []), ...(m.room ? [m.room] : [])])].map(n => `<option${n === m.room ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
+      ${cand ? `<div class="row"><button id="mok" class="on">これでよし</button>${nCand > 1 ? `<button id="mokall">候補を全部よしにする（${nCand}個）</button>` : ''}</div>` : ''}
       <div class="row">${KINDS[m.type] ? `<button id="ons" class="${m.onsen ? 'on' : ''}">温泉の排水にする</button><select id="ty">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${k === m.type ? ' selected' : ''}>${v.name}</option>`).join('')}</select>` : ''}
       <button id="mdel" class="danger">消す</button><button id="mclose" class="ghost">閉じる</button></div>`;
     const mine = () => { delete m.auto; delete m.why; };       // 人が直した印は、置き直しても消さない
+    if ($('#mok')) $('#mok').onclick = () => { mine(); save(); sheet(); overlay(); };
+    if ($('#mokall')) $('#mokall').onclick = () => { if (!confirm(`この図面の確かめていない候補 ${nCand} 個を、全部よしにしますか？配管・見積もりに入ります。`)) return; marks().filter(isCandidate).forEach(x => { delete x.auto; delete x.why; }); save(); sheet(); overlay(); };
     if ($('#ons')) $('#ons').onclick = () => { m.onsen = !m.onsen; mine(); save(); sheet(); overlay(); };
     if ($('#ty')) $('#ty').onchange = e => { m.type = e.target.value; mine(); save(); sheet(); overlay(); };
     if ($('#mroom')) $('#mroom').onchange = e => { if (e.target.value) m.room = e.target.value; else delete m.room; mine(); save(); sheet(); overlay(); };
@@ -543,7 +558,7 @@ async function planView(el) {
       try {
         const { planPdf } = await import('./export.js');
         const bytes = new Uint8Array(await (await getFile(f.id)).arrayBuffer());
-        const out = await planPdf(bytes, { dims: dims(), marks: marks(), rows: pipeRuns(marks(), f.N).rows, N: f.N, opt });
+        const out = await planPdf(bytes, { dims: dims(), marks: adopted(marks()), rows: pipeRuns(adopted(marks()), f.N).rows, N: f.N, opt });   // 確かめていない候補は書き出さない
         if (old()) return;                               // 別の画面へ移った
         const name = `${pname}_${f.name.replace(/\.pdf$/i, '')}_寸法入り.pdf`, file = new File([out], name, { type: 'application/pdf' });
         if (appShare()) await shareInApp(file, name);
@@ -571,7 +586,8 @@ async function planView(el) {
 function totals() {
   const eqFiles = Object.fromEntries(P.files.filter(f => f.kind === 'eq').map(f => [f.id, f]));
   const equip = (P.equip || []).filter(r => r.water).map(r => { const rooms = eqFiles[r.fileId] ? (eqFiles[r.fileId].rooms || 1) : 1; return { ...r, rooms, total: (r.qty || 0) * rooms }; });
-  const plans = P.files.filter(f => f.kind === 'plan').map(f => ({ f, ...pipeRuns(P.marks[f.id] || [], f.N), marks: P.marks[f.id] || [] }));
+  /* 確かめていない候補（点線の丸）は、配管・見積もり・部屋ごとに入れない */
+  const plans = P.files.filter(f => f.kind === 'plan').map(f => { const ms = adopted(P.marks[f.id]); return { f, ...pipeRuns(ms, f.N), marks: ms, cand: (P.marks[f.id] || []).filter(isCandidate).length }; });
   const pipe = Object.fromEntries(SYSTEMS.map(s => [s, plans.reduce((t, p) => t + p.total[s], 0)]));
   return { equip, plans, pipe };
 }
@@ -596,6 +612,7 @@ function sumView(el) {
     ${equip.length ? `<div class="tw"><table class="sum"><thead><tr><th>場所</th><th>器具</th><th>メーカー・品番</th><th>温泉</th><th>1部屋</th><th>部屋</th><th>合計</th></tr></thead><tbody>
       ${equip.map(r => `<tr><td>${esc(jaPart(r.loc))}</td><td>${esc(jaPart(r.item))}</td><td>${esc(jaPart(r.maker))} ${esc(r.code)}</td><td>${isOnsen(r) ? '温泉' : ''}</td><td class="n">${r.qty}</td><td class="n">${r.rooms}</td><td class="n"><b>${r.total}</b></td></tr>`).join('')}
     </tbody></table></div>` : '<p class="note">まだありません。①図面 で衛生器具表の PDF を入れるか、②器具表 で手で足してください。</p>'}
+    ${plans.some(p => p.cand) ? `<p class="note warn">③平面図 に、まだ確かめていない器具の候補（点線の丸）が ${plans.reduce((t, p) => t + p.cand, 0)} 個あります。下の数・配管・見積もり・部屋ごとの表には入っていません。③平面図 で印をタップして「これでよし」にしてください。</p>` : ''}
     ${Object.keys(cmp).length ? `<h2>器具表と平面図の数の比べ</h2><div class="tw"><table class="sum"><thead><tr><th>種類</th><th>器具表</th><th>平面図の印</th><th></th></tr></thead><tbody>
       ${Object.entries(cmp).map(([k, c]) => `<tr><td>${KINDS[k].name}</td><td class="n">${anyEq ? c.eq : '—'}</td><td class="n">${tally(c.plan, 3)}${c.plan}</td><td>${anyEq && c.eq !== c.plan ? '<span class="warn">合っていません</span>' : ''}</td></tr>`).join('')}
     </tbody></table></div><p class="note">器具表の数は「1部屋の数 × 部屋の数」、平面図は入れた平面図すべての印の数です。平面図が全部の部屋の分そろっていない時は合いません。</p>` : ''}
@@ -631,7 +648,7 @@ function sumView(el) {
     const rs = await Promise.all(plans.map(p => roomsOf(p.f).catch(() => null)));
     const box = el.querySelector('#byroom'); if (!box || !box.isConnected) return;
     roomRows = byRoom({ plans: plans.map((p, i) => ({ key: p.f.id, name: p.f.name, marks: p.marks, rows: p.rows, rooms: rs[i] && rs[i].rooms, N: p.f.N })), list, equip, pipeSel: sel });
-    if (!roomRows.length) { box.innerHTML = '<p class="note">器具の印がまだありません。③平面図 で置いてください。</p>'; return; }
+    if (!roomRows.length) { box.innerHTML = `<p class="note">${plans.some(p => p.cand) ? '確かめた器具の印がまだありません。③平面図 で候補をタップして「これでよし」にするか、図面をタップして置いてください。' : '器具の印がまだありません。③平面図 で置いてください。'}</p>`; return; }
     const many = plans.length > 1, sum = k => roomRows.reduce((t, g) => t + g[k], 0);
     box.innerHTML = `<div class="tw"><table class="sum"><thead><tr>${many ? '<th>図面</th>' : ''}<th>部屋</th><th>器具</th><th>器具の金額</th><th>配管</th><th>配管の金額</th><th>合計</th></tr></thead><tbody>
       ${roomRows.map(g => `<tr>${many ? `<td>${esc(g.plan)}</td>` : ''}<td>${g.room === NO_ROOM ? `<span class="warn">${NO_ROOM}</span>` : esc(g.room)}</td>

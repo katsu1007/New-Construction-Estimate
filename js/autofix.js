@@ -1,15 +1,17 @@
 /* 平面図の器具の絵から、器具の印（赤丸）の候補を置く（試し・2026-12-31）。画面に触らない。
- * PS・給水元と同じく「図面から置いた印」（auto: true）にして、人が消したり種類を直したりする。
+ * PS・給水元と同じく「図面から置いた印」（auto: true）にして、人が「これでよし」にする・消す・種類を直す。
+ * 候補のうちは配管・見積もりに入れない（Codex の測定：確かめる前から金額に入っていた）。
  *
  * 手がかり（ホテルの平面図2枚を見て決めた。まだ試しの形）：
- *  1) 排水口の丸：小さい丸（実寸で半径 8〜45mm）。同じ所の二重丸・近く（15cm 以内）の丸は1つにまとめる
- *  2) 便器の形：トイレの部屋の中の、小さい円弧（実寸で半径 8〜300mm・半周まで）のかたまり（8本以上）
- *  3) どの器具かは、丸がある部屋の名前で決める（洗面→洗面器、トイレ→便器・丸は手洗器、浴室→浴槽、
- *     キッチン・バー→流し台、洗濯→洗濯機）。部屋の名前で決まらない時は、近く（1.5m 以内）の文字
- *  4) 浴室・温泉の部屋は、1つ目を浴槽、離れた2つ目からはシャワー・水栓にする（決めつけ。人が直す）
- *  5) 浴室なのに丸が無い時は、部屋の真ん中に浴槽を1つ置く
- * 決めつけない所：部屋の名前も近くの文字も無い丸は置かない（家具・照明・椅子の丸があるので）。
- * 正解（本当は何個か）はここでは決めない。むぎ・かつが確かめた物と比べてもらう。 */
+ *  1) 便器の形：トイレの部屋の中の、小さい円弧（実寸で半径 8〜300mm・半周まで）のかたまり（8本以上）
+ *  2) 排水口の丸：小さい丸（実寸で半径 8〜45mm）。同じ所の二重丸・近く（15cm 以内）の丸は1つにまとめる
+ *  3) どの器具かは、丸がある部屋の名前で決める（洗面→洗面器、浴室→浴槽、キッチン・バー→流し台、洗濯→洗濯機）。
+ *     部屋の名前で決まらない時は、近く（1.5m 以内）の文字
+ * 種類を決めない（そのほか）にする所：部屋の名前に器具が2つ以上（洗面・洗濯室）／トイレの中の丸で、便器が見つからないか便器に近い
+ *   （手洗器か便器のタンクか分からない）／浴室の中に丸が2つ以上（どれが浴槽か水栓か分からない）
+ * 置かない所：部屋の名前も近くの文字も無い丸（家具・照明・椅子の丸）／1重の丸で同じ大きさの物が12個以上（寸法の点・模様）／便器の 40cm 以内の丸
+ * 浴室なのに丸が無い時は、部屋の真ん中に浴槽を1つ置く。
+ * 正解（本当は何個か）はここでは決めない。むぎ・Codex・かつが確かめた物と比べてもらう。 */
 import { PT_MM } from './pdfvec.js';
 import { pipPt, centroidOf } from './polyfaces.js';
 
@@ -19,16 +21,19 @@ const KIND_WORDS = [
   ['wc', /便所|トイレ|ＷＣ|\bWC\b|化粧室|toilet|lavatory|restroom/i],
   ['bath', /浴室|浴槽|風呂|ユニットバス|ＵＢ|\bUB\b|\bbath|温泉|onsen|露天/i],
   ['tap', /シャワー|shower/i],
-  ['sink', /キッチン|台所|厨房|流し|給湯室|パントリー|kitchen|pantry|\bbar\b/i],
+  ['sink', /キッチン|台所|厨房|流し|給湯室|パントリー|ミニバー|バーカウンター|kitchen|pantry|\bbar\b/i],
   ['wm', /洗濯|ランドリー|laundry/i],
 ];
-export const kindOfText = s => { const t = String(s || '').normalize('NFKC'); const hit = KIND_WORDS.find(([, re]) => re.test(t)); return hit ? hit[0] : null; };
+export const kindsOfText = s => { const t = String(s || '').normalize('NFKC'); return KIND_WORDS.filter(([, re]) => re.test(t)).map(([k]) => k); };
+export const kindOfText = s => kindsOfText(s)[0] || null;
 const ONSEN_RE = /温泉|onsen/i;
 
 /* 円弧を、同じ中心・同じ半径ごとにまとめる（1つの丸が4本の弧で描いてある・塗りとふちで2回描いてある）。戻り値：{x, y, r, sw}（ポイント） */
 export function arcGroups(arcs) {
   const G = [], cell = new Map(), key = (x, y) => Math.round(x) * 100003 + Math.round(y);
-  (arcs || []).forEach(a => {
+  /* PDF の中で描いた順に左右されないように、場所の順に並べてから見る（Codex の測定で、順を逆にすると浴槽と水栓が入れ替わった） */
+  const A = [...(arcs || [])].sort((a, b) => a.x - b.x || a.y - b.y || a.r - b.r || a.a0 - b.a0 || a.sw - b.sw);
+  A.forEach(a => {
     if (a.dash || !(a.r > 0)) return;
     const tol = Math.max(0.3, a.r * 0.05);
     let g = null;
@@ -71,34 +76,16 @@ export function roomAt(p, rooms, near = 0) {
 /* v：pdfVectors の結果、rooms：findRooms の rooms（無くてもよい）、N：縮尺 → [{type, x, y, auto, why, rm, onsen?}] */
 export function autoFixtures(v, rooms, N) {
   const k = PT_MM * N, pt = mm => mm / k;                       // ポイント → mm は ×k
-  const R = rooms || [], texts = (v.texts || []).map(t => ({ ...t, kind: kindOfText(t.t) })).filter(t => t.kind);
-  const roomKind = r => (r ? kindOfText(r.name) : null);
+  const R = rooms || [], texts = (v.texts || []).map(t => ({ ...t, kinds: kindsOfText(t.t) })).filter(t => t.kinds.length);
+  const roomKinds = r => (r ? kindsOfText(r.name) : []);
   const nearText = (p, room) => {                               // 同じ部屋（または部屋の外）の、1.5m 以内の一番近い文字
     let best = null, bd = pt(1500);
     texts.forEach(t => { const d = Math.hypot(t.x - p.x, t.y - p.y); if (d < bd && roomAt(t, R) === room) { bd = d; best = t; } });
     return best;
   };
-  const out = [];
-  /* 1) 排水口の丸 */
-  const G = arcGroups(v.arcs);
-  /* 同じ中心（実寸 20mm 以内）の、半径 8〜45mm の弧を合わせて1周以上あれば排水口と見る（何重もの弧で描いた排水口がある） */
-  const small = G.filter(g => g.r * k >= 8 && g.r * k <= 45);
-  let circ = clusters(small, pt(20)).filter(c => c.reduce((a, g) => a + g.sw, 0) >= 2 * Math.PI * 0.9).map(c => ({ ...mid(c), r: Math.max(...c.map(g => g.r)) }));
-  /* 同じ大きさの丸が図面に 12 個以上あるのは、寸法線の端の点・断熱材などの模様と見て使わない */
-  circ = circ.filter(a => circ.filter(b => Math.abs(b.r - a.r) <= a.r * 0.04).length < 12);
-  clusters(circ, pt(150)).forEach(c => {
-    /* 部屋の中なら部屋の名前。部屋の外なら近くの文字、無ければ 50cm 以内の部屋（壁に付けた台の上の器具） */
-    const p = mid(c), inRoom = roomAt(p, R);
-    let room = inRoom, kind = roomKind(room), why = room ? `部屋「${room.name}」の中の丸` : '';
-    if (!kind) { const t = nearText(p, inRoom); if (t) { kind = t.kind; why = `近くの文字「${t.t}」と丸`; } }
-    if (!kind && !inRoom) { room = roomAt(p, R, pt(500)); kind = roomKind(room); if (kind) why = `部屋「${room.name}」のすぐ外の丸`; }
-    if (!kind) return;
-    if (kind === 'wc') kind = 'hand';                             // トイレの中の丸は手洗器
-    const onsen = ONSEN_RE.test(String(room ? room.name : '')) || !!room && texts.some(t => ONSEN_RE.test(t.t) && roomAt(t, R, pt(500)) === room);
-    out.push({ type: kind, x: p.x, y: p.y, room, why, onsen, n: c.length });
-  });
-  /* 2) 便器：トイレの部屋の中の小さい円弧のかたまり */
-  R.filter(r => roomKind(r) === 'wc').forEach(room => {
+  const out = [], G = arcGroups(v.arcs);
+  /* 1) 便器：トイレの部屋の中の小さい円弧のかたまり */
+  R.filter(r => roomKinds(r).includes('wc')).forEach(room => {
     const mids = [];
     G.forEach(g => {
       if (g.sw >= 2 * Math.PI * 0.9) return;                    // 丸は排水口の方で見る
@@ -109,16 +96,41 @@ export function autoFixtures(v, rooms, N) {
     const top = Math.max(0, ...cs.map(c => c.length));
     cs.filter(c => c.length >= top * 0.3).forEach(c => out.push({ type: 'wc', x: median(c.map(p => p.x)), y: median(c.map(p => p.y)), room, why: `部屋「${room.name}」の中の便器の形（円弧 ${c.length} 本）`, onsen: false, n: c.length }));
   });
-  /* 3) 便器の 40cm 以内の丸は便器の一部と見て外す。同じ部屋の同じ種類で 60cm 以内は1つに。浴室は1つ目を浴槽、離れた物はシャワー・水栓 */
+  const wcs = out.slice();
+  /* 2) 排水口の丸。同じ中心（実寸 20mm 以内）の、半径 8〜45mm の弧を合わせて1周以上あれば排水口と見る（何重もの弧で描いた排水口がある） */
+  const small = G.filter(g => g.r * k >= 8 && g.r * k <= 45);
+  let circ = clusters(small, pt(20)).filter(c => c.reduce((a, g) => a + g.sw, 0) >= 2 * Math.PI * 0.9)
+    .map(c => ({ ...mid(c), r: Math.max(...c.map(g => g.r)), rings: new Set(c.map(g => Math.round(g.r * k))).size }));
+  /* 1重の丸で、同じ大きさの物が図面に 12 個以上あるのは、寸法線の端の点・断熱材などの模様と見て使わない（何重もの丸の排水口は、同じ器具が並んでいても残す） */
+  circ = circ.filter(a => a.rings > 1 || circ.filter(b => b.rings === 1 && Math.abs(b.r - a.r) <= a.r * 0.04).length < 12);
+  clusters(circ, pt(150)).forEach(c => {
+    /* 部屋の中なら部屋の名前。部屋の外なら近くの文字、無ければ 50cm 以内の部屋（壁に付けた台の上の器具） */
+    const p = mid(c), inRoom = roomAt(p, R);
+    let room = inRoom, ks = roomKinds(room), why = room ? `部屋「${room.name}」の中の丸` : '';
+    if (!ks.length) { const t = nearText(p, inRoom); if (t) { ks = t.kinds; why = `近くの文字「${t.t}」と丸`; } }
+    if (!ks.length && !inRoom) { room = roomAt(p, R, pt(500)); ks = roomKinds(room); if (ks.length) why = `部屋「${room.name}」のすぐ外の丸`; }
+    if (!ks.length) return;
+    let kind = ks[0];
+    if (ks.length > 1) { kind = 'other'; why += '（名前に器具が2つ以上あるので、種類が分かりません）'; }   // 「洗面・洗濯室」など
+    else if (kind === 'wc') {
+      /* トイレの中の丸：便器が見つかっていて、そこから 60cm 以上離れていれば手洗器。そうでなければ便器のタンクの丸かもしれないので種類を決めない */
+      const w = wcs.filter(m => m.room === room).map(m => Math.hypot(m.x - p.x, m.y - p.y));
+      if (w.length && Math.min(...w) < pt(400)) return;          // 便器の一部
+      if (w.length && Math.min(...w) >= pt(600)) kind = 'hand';
+      else { kind = 'other'; why += '（手洗器か便器のタンクか分かりません）'; }
+    }
+    const onsen = ONSEN_RE.test(String(room ? room.name : '')) || !!room && texts.some(t => ONSEN_RE.test(t.t) && roomAt(t, R, pt(500)) === room);
+    out.push({ type: kind, x: p.x, y: p.y, room, why, onsen, n: c.length });
+  });
+  /* 3) 同じ部屋の同じ種類で 60cm 以内は1つに。浴室に丸が2つ以上ある時は、どれが浴槽か決めない */
   const keep = [];
-  out.filter(m => !(m.type === 'hand' && out.some(w => w.type === 'wc' && w.room === m.room && Math.hypot(w.x - m.x, w.y - m.y) < pt(400)))).forEach(m => { if (!keep.some(o => o.room === m.room && o.type === m.type && Math.hypot(o.x - m.x, o.y - m.y) < pt(600))) keep.push(m); });
-  const bathSeen = new Set();
-  keep.filter(m => m.type === 'bath').sort((a, b) => b.n - a.n).forEach(m => {
-    const key = m.room || m;
-    if (bathSeen.has(key)) { m.type = 'tap'; m.why += '（浴室の2つ目なのでシャワー・水栓にしました）'; } else bathSeen.add(key);
+  out.forEach(m => { if (!keep.some(o => o.room === m.room && o.type === m.type && Math.hypot(o.x - m.x, o.y - m.y) < pt(600))) keep.push(m); });
+  const baths = keep.filter(m => m.type === 'bath');
+  baths.forEach(m => {
+    if (m.room && baths.some(o => o !== m && o.room === m.room)) { m.type = 'other'; m.why += '（浴室の中に丸が2つ以上あって、どれが浴槽か水栓か分かりません）'; }
   });
   /* 4) 浴室なのに何も無い時は、部屋の真ん中に浴槽 */
-  R.filter(r => roomKind(r) === 'bath' && !keep.some(m => m.room === r)).forEach(r => {
+  R.filter(r => roomKinds(r).length === 1 && roomKinds(r)[0] === 'bath' && !keep.some(m => m.room === r)).forEach(r => {
     const [x, y] = centroidOf(r.poly);
     keep.push({ type: 'bath', x, y, room: r, why: `部屋「${r.name}」の名前（絵が見つからないので部屋の真ん中）`, onsen: ONSEN_RE.test(r.name) });
   });
@@ -132,3 +144,27 @@ export function mergeAuto(marks, found, N, uid) {
   return { marks: [...keep, ...add], added: add.length, removed: (marks || []).length - keep.length };
 }
 const KIND_NAMES = { wc: 1, urinal: 1, basin: 1, hand: 1, sink: 1, bath: 1, tap: 1, wm: 1, other: 1 };
+
+/* 図面の題名から、器具を拾う図面か見る。「平面図」と書いてあれば 'plan'。無くて床伏図・天井伏図・展開図・キープラン・立面図・断面図・仕上表・詳細図なら
+ * 'ref'（拾わない。同じ階の同じ器具を何度も拾うので）。分からなければ null（拾う）。「〜図参照」のような注記は見ない */
+const REF_RE = /伏図|展開図|キー\s*プラン|立面図|断面図|仕上表|詳細図|ceil(ing|ng)\s*plan|key\s*plan|elevation|section/i;
+export function sheetRole(texts) {
+  const T = (texts || []).map(t => String(t.t || '').normalize('NFKC')).filter(s => !/参照|see\b/i.test(s));
+  if (T.some(s => /平面図/.test(s))) return 'plan';             // 平面図と書いてあれば、ほかの図の名前の注記があっても平面図
+  if (T.some(s => REF_RE.test(s))) return 'ref';
+  return null;
+}
+/* 題名の階（「1階平面図」「2F」）。分からなければ null */
+export function floorOf(texts) {
+  for (const t of texts || []) {
+    const s = String(t.t || '').normalize('NFKC'); if (!/図|plan/i.test(s)) continue;
+    const m = /(?:^|[^\d])(B?\d{1,2})\s*(?:階|F\b)/i.exec(s); if (m) return m[1].toUpperCase();
+  }
+  return null;
+}
+/* 同じ階の別の図面に、同じ所の候補がもう置いてあるか（6割以上が 30cm 以内）。上下の階は同じ所でも別の器具なので、階が分からない時は見ない */
+export function dupOf(found, others, N) {
+  const k = PT_MM * N;
+  if (found.length < 2) return null;
+  return others.find(o => o.floor && o.marks.length && found.filter(c => o.marks.some(m => m.type in KIND_NAMES && Math.hypot(m.x - c.x, m.y - c.y) * k < 300)).length >= found.length * 0.6) || null;
+}
