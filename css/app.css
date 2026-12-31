@@ -162,3 +162,8 @@ table.prices td.src a { color: var(--ink); }
 
 /* 右下のボタンが図面の角に重ならないように、図面の下に余白を付ける（最後まで送ると、角がボタンの上に出る） */
 .pwrap { padding-bottom: calc(env(safe-area-inset-bottom) + 76px); box-sizing: border-box; }
+
+/* 図面の絵から置いた器具の印（候補）は点線の丸。人が直すと実線になる */
+.mk-fx.auto .ring { stroke-dasharray: 5 3; }
+.sheet .rpick { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
+.sheet .rpick select { flex: 1; min-width: 0; }

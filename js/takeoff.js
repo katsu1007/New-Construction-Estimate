@@ -19,6 +19,13 @@ export const KINDS = {
   other:  { name: 'そのほか',     water: true, hot: false, drain: '雑排水' },
 };
 export const POINTS = { src: '給水元', ps: 'PS' };
+/* 図面の絵から置いた器具の印で、まだ人が確かめていない物（点線の丸）。配管・見積もりに入れない */
+export const isCandidate = m => !!(m && m.auto && KINDS[m.type]);
+export const adopted = marks => (marks || []).filter(m => !isCandidate(m));
+/* 種類が分からない候補（手洗器か便器のタンクか、など）。人が種類を選ぶまで「これでよし」にできない */
+export const isUnknown = m => !!(m && m.unk);
+/* 人が確かめた印にする（図面から置いた印の札を外す） */
+export const adopt = m => { delete m.auto; delete m.why; delete m.unk; return m; };
 export const SYSTEMS = ['給水', '給湯', '汚水', '雑排水', '温泉排水'];
 
 /* PDF のポイントを実寸の m に（縮尺 1/N） */
