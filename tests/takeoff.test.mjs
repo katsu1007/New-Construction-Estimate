@@ -44,11 +44,20 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
   assert.deepEqual(ms.map(q => q.sys || null), [null, null]);                      // 1/150 だと 0.7m の文字が 2.1m 相当なので外れる
   const ms2 = autoPoints(t, N); ms2[0].sys = ['汚水']; ms2[0].sysBy = 'hand'; ms2[1].sys = []; ms2[1].sysBy = 'hand';
   rereadSystems(ms2, t, 150); assert.deepEqual(ms2.map(q => q.sys), [['汚水'], []]);
+  // 人が選んだ PS のそばの文字が、隣の書いていない PS に移らない（Codex の測定：手で全部外す → 縮尺を往復）
+  const t2 = [{ t: 'PS', x: mm(0), y: mm(0), h: 4 }, { t: 'PS', x: mm(1200), y: mm(0), h: 4 }, { t: '雑排水', x: mm(-500), y: mm(0), h: 3 }];
+  const ms3 = autoPoints(t2, N); assert.deepEqual(ms3.map(q => q.sys || null), [['雑排水'], null]);
+  ms3[0].sys = []; ms3[0].sysBy = 'hand';
+  rereadSystems(ms3, t2, 150); rereadSystems(ms3, t2, N);
+  assert.deepEqual(ms3.map(q => q.sys || null), [[], null]);
+  ms3[0].sys = ['汚水']; rereadSystems(ms3, t2, N); assert.deepEqual(ms3.map(q => q.sys || null), [['汚水'], null]);
 }
 { // 文字だけで外れる例（Codex の測定）：撤去・桝・排気は使わない、「汚・雑排水」は両方、空白が入っても読む
   assert.deepEqual(sysOfText('汚排気'), []); assert.deepEqual(sysOfText('汚水桝'), []); assert.deepEqual(sysOfText('雑排水管撤去'), []);
   assert.deepEqual(sysOfText('汚・雑排水'), ['汚水', '雑排水']); assert.deepEqual(sysOfText('汚 水'), ['汚水']); assert.deepEqual(sysOfText('温泉 排水'), ['温泉排水']);
   assert.deepEqual(sysOfText('汚水通気'), []);
+  assert.deepEqual(sysOfText('汚水管なし'), []); assert.deepEqual(sysOfText('汚水ます'), []); assert.deepEqual(sysOfText('汚水槽'), []);
+  assert.deepEqual(sysOfText('汚雑排水'), ['汚水', '雑排水']);
 }
 { // 排水は、その管が通る PS（書いてない PS も）の中で一番近い所へ。合う PS が無ければ一番近い PS
   const ps1 = { id: 'a', type: 'ps', x: 0, y: 0, sys: ['雑排水', '温泉排水'] }, ps2 = { id: 'b', type: 'ps', x: 300, y: 0 }, ps3 = { id: 'c', type: 'ps', x: 600, y: 0, sys: ['汚水'] };

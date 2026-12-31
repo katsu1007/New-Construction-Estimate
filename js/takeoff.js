@@ -69,20 +69,21 @@ export function pipeRuns(marks, N) {
 
 /* 縮尺が変わった時などに、図面の文字から読み直す。人が選んだ PS（sysBy: 'hand'。全部外した物も）はそのまま */
 export function rereadSystems(marks, texts, N) {
-  const ps = (marks || []).filter(m => m.type === 'ps' && m.sysBy !== 'hand'), sy = psSystems(texts, ps, N);
-  ps.forEach((q, i) => { if (sy[i].length) { q.sys = sy[i]; q.sysBy = 'text'; } else { delete q.sys; delete q.sysBy; } });
+  /* 文字をどの PS に付けるかは全部の PS で決めて、書き戻す時だけ人が選んだ PS を飛ばす（人が選んだ PS の文字が隣の PS に移らない。Codex の測定） */
+  const ps = (marks || []).filter(m => m.type === 'ps'), sy = psSystems(texts, ps, N);
+  ps.forEach((q, i) => { if (q.sysBy === 'hand') return; if (sy[i].length) { q.sys = sy[i]; q.sysBy = 'text'; } else { delete q.sys; delete q.sysBy; } });
 }
 
 /* 縦と横に曲がる道（図に点線で出す）：先に横、次に縦 */
 export const elbowPath = (a, b) => [[a.x, a.y], [b.x, a.y], [b.x, b.y]];
 
 /* PS の横の書き込みの言葉 → 排水の管。縦書きで「雑排」「水」に分かれている物、間に空白がある物も拾う。
- * 撤去・既存・桝・排気・換気・通気の書き込みは、PS に通る管と見ない（Codex の測定） */
+ * 撤去・既存・桝・ます・槽・排気・換気・通気・なしの書き込みは、PS に通る管と見ない（Codex の測定） */
 export function sysOfText(t) {
   const s = String(t || '').normalize('NFKC').replace(/\s+/g, '');
-  if (/撤去|既存|既設|桝|枡|排気|換気|通気/.test(s)) return [];
+  if (/撤去|既存|既設|桝|枡|ます|槽|排気|換気|通気|なし|無し/.test(s)) return [];
   const out = [];
-  if (/汚水|汚排|汚[・･,、/]雑/.test(s)) out.push('汚水');
+  if (/汚水|汚排|汚[・･,、/]?雑/.test(s)) out.push('汚水');
   if (/雑排/.test(s)) out.push('雑排水');
   if (/温泉排/.test(s)) out.push('温泉排水');
   return out;
