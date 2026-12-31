@@ -1,6 +1,6 @@
 /* 配管の目安のテスト（作った点だけ） */
 import assert from 'node:assert/strict';
-import { pipeRuns, ptToM, autoPoints, elbowPath, sysOfText, drainTo } from '../js/takeoff.js';
+import { pipeRuns, ptToM, autoPoints, elbowPath, sysOfText, drainTo, rereadSystems } from '../js/takeoff.js';
 
 const mm = v => v / (25.4 / 72) / 50;                 // 1/50 の図面で v mm になるポイント
 const P = (id, type, x, y, o = {}) => ({ id, type, x: mm(x), y: mm(y), ...o });
@@ -38,6 +38,17 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
   const p = autoPoints(t, N);
   assert.deepEqual(p.map(q => q.sys || null), [['雑排水', '温泉排水'], null]);   // 2つ目の PS から 4m 離れた「汚水」は使わない
   assert.deepEqual(autoPoints(t).map(q => q.sys || null), [null, null]);         // 縮尺が分からない時は読まない
+  assert.deepEqual(p.map(q => q.sysBy || null), ['text', null]);
+  // 縮尺が変わったら読み直す。人が選んだ PS（全部外した物も）はそのまま
+  const ms = autoPoints(t, N); rereadSystems(ms, t, 150);
+  assert.deepEqual(ms.map(q => q.sys || null), [null, null]);                      // 1/150 だと 0.7m の文字が 2.1m 相当なので外れる
+  const ms2 = autoPoints(t, N); ms2[0].sys = ['汚水']; ms2[0].sysBy = 'hand'; ms2[1].sys = []; ms2[1].sysBy = 'hand';
+  rereadSystems(ms2, t, 150); assert.deepEqual(ms2.map(q => q.sys), [['汚水'], []]);
+}
+{ // 文字だけで外れる例（Codex の測定）：撤去・桝・排気は使わない、「汚・雑排水」は両方、空白が入っても読む
+  assert.deepEqual(sysOfText('汚排気'), []); assert.deepEqual(sysOfText('汚水桝'), []); assert.deepEqual(sysOfText('雑排水管撤去'), []);
+  assert.deepEqual(sysOfText('汚・雑排水'), ['汚水', '雑排水']); assert.deepEqual(sysOfText('汚 水'), ['汚水']); assert.deepEqual(sysOfText('温泉 排水'), ['温泉排水']);
+  assert.deepEqual(sysOfText('汚水通気'), []);
 }
 { // 排水は、その管が通る PS（書いてない PS も）の中で一番近い所へ。合う PS が無ければ一番近い PS
   const ps1 = { id: 'a', type: 'ps', x: 0, y: 0, sys: ['雑排水', '温泉排水'] }, ps2 = { id: 'b', type: 'ps', x: 300, y: 0 }, ps3 = { id: 'c', type: 'ps', x: 600, y: 0, sys: ['汚水'] };
@@ -47,8 +58,11 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
   assert.equal(rows.o.ps, 'b');    // 温泉は「温泉排水」の PS か書いてない PS の近い方
   assert.equal(rows.b1.ps, 'b');   // 洗面器（雑排水）は「汚水」だけの PS を使わない
   assert.ok(Object.values(rows).every(r => r.psMatch));
+  assert.equal(rows.w.psBy, 'free'); assert.equal(rows.w.nearPs, 'a');   // 一番近いのは「雑排水・温泉排水」の PS。使わなかった事を残す
+  assert.equal(rows.b1.psBy, 'free'); assert.equal(rows.b1.nearPs, 'c');
+  const lab = drainTo({ type: 'basin', x: 10, y: 0 }, [ps1, ps2]); assert.equal(lab.by, 'label'); assert.equal(lab.near, null);
   const only = drainTo({ type: 'wc', x: 0, y: 0 }, [ps1]);   // 合う PS が無い → 一番近い PS、match: false
-  assert.equal(only.to.id, 'a'); assert.equal(only.match, false);
+  assert.equal(only.to.id, 'a'); assert.equal(only.match, false); assert.equal(only.by, 'mismatch');
   // 何も書いてない PS だけの時は、今までと同じ（一番近い PS）
   const plain = pipeRuns([{ id: 'p', type: 'ps', x: 0, y: 0 }, { id: 'q', type: 'ps', x: 100, y: 0 }, { id: 'w', type: 'wc', x: 90, y: 0 }], 50).rows[0];
   assert.equal(plain.ps, 'q');

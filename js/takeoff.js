@@ -40,11 +40,16 @@ export const drainOf = m => (m.onsen ? '温泉排水' : (KINDS[m.type] || KINDS.
 /* PS に通る排水の管（PS の印の sys。無い・空なら「分からない」＝どの管でも使う） */
 export const DRAINS = ['汚水', '雑排水', '温泉排水'];
 export const psCarries = (q, drain) => !(q.sys && q.sys.length) || q.sys.includes(drain);
-/* 排水を流す PS：その管が通る PS（書いてない PS も含む）の中で一番近い物。合う PS が無ければ一番近い PS（match: false） */
+/* 排水を流す PS：その管が通る PS（書いてない PS も含む）の中で一番近い物。合う PS が無ければ一番近い PS。
+ * by：'label' その管が通ると書いてある PS／'free' 何も書いていない PS（仮のつなぎ先）／'mismatch' 合う PS が無いので一番近い PS。
+ * near：一番近い PS が別の管だけの PS で、つなぎ先と違う時の、その PS と長さ（Codex の測定：変わった時は見せる） */
 export function drainTo(m, ps) {
   const drain = drainOf(m), ok = ps.filter(q => psCarries(q, drain));
   const p = nearest(m, ok.length ? ok : ps);
-  return p && { ...p, match: !!ok.length };
+  if (!p) return null;
+  const by = !ok.length ? 'mismatch' : (p.to.sys && p.to.sys.length ? 'label' : 'free');
+  const n = nearest(m, ps);
+  return { ...p, match: by !== 'mismatch', by, near: n && n.to !== p.to ? n : null };
 }
 
 /* marks: [{id, type, x, y, onsen?}]（x, y は PDF のポイント）, N: 縮尺の分母 → { rows, total } */
@@ -56,22 +61,50 @@ export function pipeRuns(marks, N) {
     const s = nearest(m, src);
     if (s && k.water) { r.supply = ptToM(s.d, N); r.src = s.to.id; total['給水'] += r.supply; if (k.hot) total['給湯'] += r.supply; }
     const p = drainTo(m, ps);
-    if (p) { r.drainLen = ptToM(p.d, N); r.ps = p.to.id; r.psMatch = p.match; total[r.drain] += r.drainLen; }
+    if (p) { r.drainLen = ptToM(p.d, N); r.ps = p.to.id; r.psMatch = p.match; r.psBy = p.by; if (p.near) { r.nearPs = p.near.to.id; r.nearLen = ptToM(p.near.d, N); } total[r.drain] += r.drainLen; }
     rows.push({ ...r, hot: k.hot });
   });
   return { rows, total };
 }
 
+/* 縮尺が変わった時などに、図面の文字から読み直す。人が選んだ PS（sysBy: 'hand'。全部外した物も）はそのまま */
+export function rereadSystems(marks, texts, N) {
+  const ps = (marks || []).filter(m => m.type === 'ps' && m.sysBy !== 'hand'), sy = psSystems(texts, ps, N);
+  ps.forEach((q, i) => { if (sy[i].length) { q.sys = sy[i]; q.sysBy = 'text'; } else { delete q.sys; delete q.sysBy; } });
+}
+
 /* 縦と横に曲がる道（図に点線で出す）：先に横、次に縦 */
 export const elbowPath = (a, b) => [[a.x, a.y], [b.x, a.y], [b.x, b.y]];
 
-/* PS の横の書き込みの言葉 → 排水の管。縦書きで「雑排」「水」に分かれている物も拾う */
-const SYS_WORDS = [[/温泉排/, '温泉排水'], [/雑排/, '雑排水'], [/汚水|汚排/, '汚水']];
-export const sysOfText = t => { const s = String(t || '').normalize('NFKC'); return SYS_WORDS.filter(([re]) => re.test(s)).map(([, v]) => v); };
+/* PS の横の書き込みの言葉 → 排水の管。縦書きで「雑排」「水」に分かれている物、間に空白がある物も拾う。
+ * 撤去・既存・桝・排気・換気・通気の書き込みは、PS に通る管と見ない（Codex の測定） */
+export function sysOfText(t) {
+  const s = String(t || '').normalize('NFKC').replace(/\s+/g, '');
+  if (/撤去|既存|既設|桝|枡|排気|換気|通気/.test(s)) return [];
+  const out = [];
+  if (/汚水|汚排|汚[・･,、/]雑/.test(s)) out.push('汚水');
+  if (/雑排/.test(s)) out.push('雑排水');
+  if (/温泉排/.test(s)) out.push('温泉排水');
+  return out;
+}
+/* PS の印ごとに、1.5m 以内の書き込みから通る管を読む（文字は一番近い PS に付ける）。縮尺が分からない時は読まない */
+export function psSystems(texts, ps, N) {
+  const res = ps.map(() => []);
+  if (!N || !ps.length) return res;
+  const R = 1500 / (PT_MM * N);
+  (texts || []).forEach(t => {
+    const sys = sysOfText(t.t); if (!sys.length) return;
+    let bi = -1, bd = R;
+    ps.forEach((q, i) => { const d = Math.hypot(q.x - t.x, q.y - t.y); if (d <= bd) { bd = d; bi = i; } });
+    if (bi >= 0) res[bi].push(...sys);
+  });
+  return res.map(a => DRAINS.filter(v => a.includes(v)));
+}
 
 /* 図面の文字から、PS と給水元の候補を出す（人が見て消せる）。
  * 「PS」「P.S」「PS-1」→ PS、「給水」→ 給水元。文字の真ん中に置く。
- * N（縮尺）があれば、PS から 1.5m 以内の「雑排水」「温泉排水」「汚水」の文字を、一番近い PS に通る管として sys に入れる */
+ * N（縮尺）があれば、PS から 1.5m 以内の「雑排水」「温泉排水」「汚水」の文字を、一番近い PS に通る管として sys に入れる（sysBy: 'text'）。
+ * 縮尺が仮（決められなかった）の時は N を渡さない */
 export function autoPoints(texts, N) {
   const out = [];
   (texts || []).forEach(t => {
@@ -85,15 +118,7 @@ export function autoPoints(texts, N) {
   });
   /* 同じ所に重なった物（二重に描いた文字）は1つに */
   const pts = out.filter((p, i) => !out.slice(0, i).some(q => q.type === p.type && Math.hypot(q.x - p.x, q.y - p.y) < 6));
-  const ps = pts.filter(p => p.type === 'ps');
-  if (N && ps.length) {
-    const R = 1500 / (PT_MM * N);
-    (texts || []).forEach(t => {
-      const sys = sysOfText(t.t); if (!sys.length) return;
-      let best = null, bd = R;
-      ps.forEach(q => { const d = Math.hypot(q.x - t.x, q.y - t.y); if (d <= bd) { bd = d; best = q; } });
-      if (best) best.sys = DRAINS.filter(v => (best.sys || []).includes(v) || sys.includes(v));
-    });
-  }
+  const ps = pts.filter(p => p.type === 'ps'), sy = psSystems(texts, ps, N);
+  ps.forEach((q, i) => { if (sy[i].length) { q.sys = sy[i]; q.sysBy = 'text'; } });
   return pts;
 }
