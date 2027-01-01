@@ -393,6 +393,7 @@ async function planView(el) {
   /* 印・寸法・点線は、PDF の座標（y は上向き）のまま描く。全体を PDF の向きに合わせる */
   function overlay() {
     const ov = $('#ov'); if (!ov) return;
+    matchBox();   // 先に比べる欄を作る（欄や札が消えた種類の光りは、ここで消す）
     const u = pxPt(), up = (x, y) => `translate(${x.toFixed(2)},${y.toFixed(2)}) scale(1,-1)`;
     const { rows } = pipeRuns(adopted(marks()), f.N);      // 確かめていない候補は、配管の点線も出さない
     const byId = Object.fromEntries(marks().map(m => [m.id, m]));
@@ -418,9 +419,7 @@ async function planView(el) {
       return `<g class="room${r.multi || (r.mixed && r.mixed.length) ? ' multi' : ''}"><path d="${path(r.poly)}Z" style="fill:hsla(${(r.no * 67) % 360},70%,55%,.28)"/>
         <text transform="${up(c[0], c[1])}" font-size="${12 * u}">${r.no}. ${esc(r.name)}</text><text transform="${up(c[0], c[1])}" font-size="${11 * u}" dy="${14 * u}">${fmt(r.area)}㎡</text></g>`; }).join('');
     ov.innerHTML = `<g transform="matrix(${T.join(',')})">${roomSvg}<g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
-    matchBox();
   }
-  /* 器具表の1部屋の数と、この平面図の印の数を比べる。合っていれば、候補をまとめてよしにできる */
   /* 器具表の数と、この平面図の印の数を比べて見せるだけ（数が合っても、場所・種類の取り違えは分からないので、まとめてよしにはしない。Codex の測定）。
      種類をタップすると、その種類の印を図面で光らせる */
   function matchBox() {
@@ -428,7 +427,8 @@ async function planView(el) {
     const isEq = r => P.files.some(x => x.id === r.fileId && x.kind === 'eq');
     const per = {}; (P.equip || []).filter(r => r.water && isEq(r)).forEach(r => { per[r.kind] = (per[r.kind] || 0) + (r.qty || 0); });
     const t = tableMatch(per, marks());
-    if (!t.rows.length || f.fxNote) { box.hidden = true; return; }   // 床伏図・天井図などには出さない
+    if (!t.rows.length || f.fxNote) { box.hidden = true; ui.hl = null; return; }   // 床伏図・天井図などには出さない。光りも消す（消す札が無くなるので。Codex の再測定）
+    if (ui.hl && !t.rows.some(r => r.k === ui.hl) && !t.extra[ui.hl]) ui.hl = null;
     const nm = k => KINDS[k].name, kb = (k, s) => `<button class="tk${ui.hl === k ? ' on' : ''}" data-hl="${k}">${s}</button>`;
     const times = n => (n === 1 ? '' : `の${n}倍`);
     const extra = Object.entries(t.extra).map(([k, n]) => kb(k, `${nm(k)}${n}`)).join('');
