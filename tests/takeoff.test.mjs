@@ -86,14 +86,12 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
   let t = tableMatch(per, one);
   assert.equal(t.times, 1); assert.deepEqual(t.extra, { bath: 1 }); assert.equal(t.unk, 1);
   assert.deepEqual(t.rows.map(r => r.k).sort(), ['basin', 'hand', 'sink', 'wc']);   // 水栓・そのほかは比べない
-  assert.equal(t.fix.length, 5);                                                   // 浴槽（表に無い）・種類の分からない候補・確かめた印は入らない
-  assert.ok(t.fix.every(m => m.auto && m.type !== 'bath'));
   // 3部屋分
   const three = [0, 1, 2].flatMap(() => [mk('wc'), mk('wc'), mk('basin'), mk('basin'), mk('hand'), mk('sink')]);
-  t = tableMatch(per, three); assert.equal(t.times, 3); assert.equal(t.fix.length, 0);
-  // 足りない・多い：数が合わない時は、よしにする候補を出さない
+  t = tableMatch(per, three); assert.equal(t.times, 3);
+  // 足りない・多い
   t = tableMatch(per, [mk('wc', c), mk('basin', c), mk('basin', c), mk('basin', c), mk('hand', c), mk('sink', c)]);
-  assert.equal(t.times, 0); assert.equal(t.near, 1); assert.equal(t.fix.length, 0);
+  assert.equal(t.times, 0); assert.equal(t.near, 1);
   assert.deepEqual(t.rows.filter(r => r.have !== r.table).map(r => [r.k, r.have - r.table]), [['wc', -1], ['basin', 1]]);
   // 種類が分からない候補は数えない（手洗器か分からない物で数が合ったことにしない）
   t = tableMatch(per, [mk('wc'), mk('wc'), mk('basin'), mk('basin'), mk('sink'), mk('hand', { auto: true, unk: true })]);

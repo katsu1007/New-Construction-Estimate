@@ -410,7 +410,7 @@ async function planView(el) {
     const dots = marks().map(m => {
       const fx = !!KINDS[m.type], R = (fx ? 11 : 10) * u, cls = fx ? 'mk-fx' : `mk-${m.type}`, sel = ui.sel === m.id ? ' sel' : '';
       const label = fx ? String(++n) + (m.auto && m.unk ? '?' : '') : m.type === 'ps' ? 'PS' : '水';   // 種類が分からない候補は「？」
-      return `<g class="mk ${cls}${sel}${fx && m.auto ? ' auto' : ''}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
+      return `<g class="mk ${cls}${sel}${fx && m.auto ? ' auto' : ''}${ui.hl && ui.hl === m.type && !m.unk ? ' hl' : ''}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
     }).join('');
     const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
     let roomSvg = '';
@@ -421,26 +421,33 @@ async function planView(el) {
     matchBox();
   }
   /* 器具表の1部屋の数と、この平面図の印の数を比べる。合っていれば、候補をまとめてよしにできる */
+  /* 器具表の数と、この平面図の印の数を比べて見せるだけ（数が合っても、場所・種類の取り違えは分からないので、まとめてよしにはしない。Codex の測定）。
+     種類をタップすると、その種類の印を図面で光らせる */
   function matchBox() {
     const box = $('#tm'); if (!box) return;
-    const per = {}; (P.equip || []).filter(r => r.water && P.files.some(x => x.id === r.fileId && x.kind === 'eq')).forEach(r => { per[r.kind] = (per[r.kind] || 0) + (r.qty || 0); });
+    const isEq = r => P.files.some(x => x.id === r.fileId && x.kind === 'eq');
+    const per = {}; (P.equip || []).filter(r => r.water && isEq(r)).forEach(r => { per[r.kind] = (per[r.kind] || 0) + (r.qty || 0); });
     const t = tableMatch(per, marks());
     if (!t.rows.length || f.fxNote) { box.hidden = true; return; }   // 床伏図・天井図などには出さない
-    const list = t.rows.map(r => `${KINDS[r.k].name}${r.table * (t.times || t.near)}`).join('・');
-    const room = n => (n === 1 ? '1部屋分' : `${n}部屋分`);
-    const extra = Object.entries(t.extra).map(([k, n]) => `${KINDS[k].name}${n}`).join('・');
+    const nm = k => KINDS[k].name, kb = (k, s) => `<button class="tk${ui.hl === k ? ' on' : ''}" data-hl="${k}">${s}</button>`;
+    const times = n => (n === 1 ? '' : `の${n}倍`);
+    const extra = Object.entries(t.extra).map(([k, n]) => kb(k, `${nm(k)}${n}`)).join('');
+    const hand = {}; (P.equip || []).filter(r => r.water && !isEq(r) && KINDS[r.kind] && !['tap', 'other'].includes(r.kind)).forEach(r => { hand[r.kind] = (hand[r.kind] || 0) + (r.qty || 0); });
+    const handS = Object.entries(hand).filter(([, n]) => n).map(([k, n]) => `${nm(k)}${n}`).join('・');
     let msg;
-    if (t.rows.every(r => !r.have)) msg = `器具表の1部屋分は ${t.rows.map(r => `${KINDS[r.k].name}${r.table}`).join('・')} です。この平面図には、まだ器具の印がありません。`;
-    else if (t.times) msg = `<b>器具表の${room(t.times)}と同じ数です</b>（${list}）。`;
-    else msg = `<b class="warn">器具表の${room(t.near)}（${list}）と数が違います</b>：` + t.rows.filter(r => r.have !== r.table * t.near).map(r => { const d = r.have - r.table * t.near; return `${KINDS[r.k].name}が${Math.abs(d)}つ${d < 0 ? '足りません' : '多いです'}`; }).join('・') + '。';
-    if (extra) msg += `器具表に無い種類：${extra}。`;
-    if (t.unk) msg += `種類が分からない候補 ${t.unk} 個は数えていません。`;
-    box.innerHTML = `<p>${msg}</p>${t.fix.length ? `<button id="tmok" class="on">器具表と数が合う候補を、まとめてよしにする（${t.fix.length}個）</button>` : ''}`;
+    if (t.rows.every(r => !r.have)) msg = `器具表の数は ${t.rows.map(r => `${nm(r.k)}${r.table}`).join('・')} です。器具表にある種類の印は、まだありません。`;
+    else if (t.times) msg = `<b>器具表の数${times(t.times)}と同じです</b>：${t.rows.map(r => kb(r.k, `${nm(r.k)}${r.have}`)).join('')}`;
+    else msg = `<b class="warn">器具表の数${times(t.near)}と違います</b>：${t.rows.map(r => { const d = r.have - r.table * t.near;
+      return kb(r.k, `${nm(r.k)}${r.have}${d ? `<small class="warn">（${Math.abs(d)}つ${d < 0 ? '足りない' : '多い'}）</small>` : ''}`); }).join('')}`;
+    const notes = [];
+    if (extra) notes.push(`器具表に無い種類：${extra}`);
+    if (t.unk) notes.push(`種類が分からない候補 ${t.unk} 個は数えていません。`);
+    if (handS) notes.push(`②器具表で手で足した器具（${handS}）は比べていません。`);
+    if (t.rows.length === 1) notes.push('器具表で比べられる種類が1つだけなので、数が合っても確かめにはなりません。');
+    notes.push('器具表の数は、入れた表の「1部屋の数」を全部足した物です。数が合っても、場所や種類の取り違えは分かりません。種類をタップすると、その印が図面で光ります。');
+    box.innerHTML = `<p>${msg}</p>${notes.map(x => `<p class="note">${x}</p>`).join('')}`;
     box.hidden = false;
-    if ($('#tmok')) $('#tmok').onclick = () => {
-      if (!confirm(`器具表と数が合っている種類（${t.rows.map(r => KINDS[r.k].name).join('・')}）の候補 ${t.fix.length} 個を、よしにしますか？配管・見積もりに入ります。${extra || t.unk ? '\n器具表に無い種類と、種類が分からない候補は、そのまま残します。' : ''}`)) return;
-      t.fix.forEach(adopt); save(); if (!$('#sheet').hidden) sheet(); overlay();
-    };
+    box.querySelectorAll('[data-hl]').forEach(b => b.onclick = () => { ui.hl = ui.hl === b.dataset.hl ? null : b.dataset.hl; overlay(); });
   }
   const snapGlyph = (k, u) => { const r = 7 * u;
     return k === 'end' ? `<rect x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}"/>` : k === 'cross' ? `<path d="M${-r},${-r}L${r},${r}M${-r},${r}L${r},${-r}"/>`
