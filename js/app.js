@@ -3,7 +3,7 @@
 import { listProjects, getProject, putProject, delProject, putFile, getFile, delFile, uid } from './store.js';
 import { pdfVectors, pdfScale, dimScale, PDF_SCALES, pdfLib } from './pdfvec.js';
 import { parseEquipList, isWaterItem, kindOf, jaPart, onsenDefault, isOnsen } from './eqlist.js';
-import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted, isUnknown, adopt, DRAINS, rereadSystems } from './takeoff.js';
+import { KINDS, POINTS, SYSTEMS, pipeRuns, elbowPath, autoPoints, drainOf, isCandidate, adopted, isUnknown, adopt, DRAINS, rereadSystems, tableMatch } from './takeoff.js';
 import { buildLayered, snapLayered, alignOnSeg } from './snap.js';
 import { dimDir, dimMM, dimShape, DIM_STYLE, mmPt } from './dims.js';
 import { findRooms } from './rooms.js';
@@ -332,7 +332,7 @@ async function planView(el) {
       ${plans.length > 1 ? `<select id="pf">${plans.map(x => `<option value="${x.id}"${x.id === f.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
       <div class="modes">${MODES.map(([k, n]) => `<button data-mode="${k}" class="${ui.mode === k ? 'on' : ''} m-${KINDS[k] ? 'fx' : k}">${n}</button>`).join('')}</div>
       <div class="zoom"><button id="zo" aria-label="小さく">－</button><button id="zi" aria-label="大きく">＋</button><button id="af" class="xp">器具を拾う</button><button id="rm" class="xp${ui.rooms ? ' on' : ''}">部屋</button><button id="xp" class="xp">PDF</button></div></div>
-    <p class="hint" id="hint"></p>
+    <p class="hint" id="hint"></p><div class="tmatch" id="tm" hidden></div>
     <div class="pwrap" id="pwrap"><div class="pin" id="pin"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div class="sheet" id="sheet" hidden></div><canvas class="loupe" id="loupe" hidden></canvas>`;
   let pend = null;                                    // 測る：1点目
@@ -393,6 +393,7 @@ async function planView(el) {
   /* 印・寸法・点線は、PDF の座標（y は上向き）のまま描く。全体を PDF の向きに合わせる */
   function overlay() {
     const ov = $('#ov'); if (!ov) return;
+    matchBox();   // 先に比べる欄を作る（欄や札が消えた種類の光りは、ここで消す）
     const u = pxPt(), up = (x, y) => `translate(${x.toFixed(2)},${y.toFixed(2)}) scale(1,-1)`;
     const { rows } = pipeRuns(adopted(marks()), f.N);      // 確かめていない候補は、配管の点線も出さない
     const byId = Object.fromEntries(marks().map(m => [m.id, m]));
@@ -410,7 +411,7 @@ async function planView(el) {
     const dots = marks().map(m => {
       const fx = !!KINDS[m.type], R = (fx ? 11 : 10) * u, cls = fx ? 'mk-fx' : `mk-${m.type}`, sel = ui.sel === m.id ? ' sel' : '';
       const label = fx ? String(++n) + (m.auto && m.unk ? '?' : '') : m.type === 'ps' ? 'PS' : '水';   // 種類が分からない候補は「？」
-      return `<g class="mk ${cls}${sel}${fx && m.auto ? ' auto' : ''}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
+      return `<g class="mk ${cls}${sel}${fx && m.auto ? ' auto' : ''}${ui.hl && ui.hl === m.type && !m.unk ? ' hl' : ''}" data-id="${m.id}" transform="${up(m.x, m.y)}">${fx ? `<circle class="hit" r="${R * 1.3}"/><path class="ring" d="${ringPath(R, n)}"/>` : `<rect x="${-R}" y="${-R}" width="${2 * R}" height="${2 * R}" rx="${2 * u}"/>`}<text font-size="${(fx ? 13 : 9) * u}" ${fx ? `dx="${R * 1.25}" dy="${-R * 0.7}"` : `dy="${3.5 * u}"`}>${label}</text>${m.onsen ? `<text class="ons" font-size="${9 * u}" dy="${-R - 3 * u}">温泉</text>` : ''}</g>`;
     }).join('');
     const pin = pend ? `<g class="snap" transform="${up(pend.x, pend.y)}">${snapGlyph(pend.kind, u)}</g>` : '';
     let roomSvg = '';
@@ -418,6 +419,35 @@ async function planView(el) {
       return `<g class="room${r.multi || (r.mixed && r.mixed.length) ? ' multi' : ''}"><path d="${path(r.poly)}Z" style="fill:hsla(${(r.no * 67) % 360},70%,55%,.28)"/>
         <text transform="${up(c[0], c[1])}" font-size="${12 * u}">${r.no}. ${esc(r.name)}</text><text transform="${up(c[0], c[1])}" font-size="${11 * u}" dy="${14 * u}">${fmt(r.area)}㎡</text></g>`; }).join('');
     ov.innerHTML = `<g transform="matrix(${T.join(',')})">${roomSvg}<g class="lines">${lines}</g>${dimSvg}${dots}${pin}</g>`;
+  }
+  /* 器具表の数と、この平面図の印の数を比べて見せるだけ（数が合っても、場所・種類の取り違えは分からないので、まとめてよしにはしない。Codex の測定）。
+     種類をタップすると、その種類の印を図面で光らせる */
+  function matchBox() {
+    const box = $('#tm'); if (!box) return;
+    const isEq = r => P.files.some(x => x.id === r.fileId && x.kind === 'eq');
+    const per = {}; (P.equip || []).filter(r => r.water && isEq(r)).forEach(r => { per[r.kind] = (per[r.kind] || 0) + (r.qty || 0); });
+    const t = tableMatch(per, marks());
+    if (!t.rows.length || f.fxNote) { box.hidden = true; ui.hl = null; return; }   // 床伏図・天井図などには出さない。光りも消す（消す札が無くなるので。Codex の再測定）
+    if (ui.hl && !t.rows.some(r => r.k === ui.hl) && !t.extra[ui.hl]) ui.hl = null;
+    const nm = k => KINDS[k].name, kb = (k, s) => `<button class="tk${ui.hl === k ? ' on' : ''}" data-hl="${k}">${s}</button>`;
+    const times = n => (n === 1 ? '' : `の${n}倍`);
+    const extra = Object.entries(t.extra).map(([k, n]) => kb(k, `${nm(k)}${n}`)).join('');
+    const hand = {}; (P.equip || []).filter(r => r.water && !isEq(r) && KINDS[r.kind] && !['tap', 'other'].includes(r.kind)).forEach(r => { hand[r.kind] = (hand[r.kind] || 0) + (r.qty || 0); });
+    const handS = Object.entries(hand).filter(([, n]) => n).map(([k, n]) => `${nm(k)}${n}`).join('・');
+    let msg;
+    if (t.rows.every(r => !r.have)) msg = `器具表の数は ${t.rows.map(r => `${nm(r.k)}${r.table}`).join('・')} です。器具表にある種類の印は、まだありません。`;
+    else if (t.times) msg = `<b>器具表の数${times(t.times)}と同じです</b>：${t.rows.map(r => kb(r.k, `${nm(r.k)}${r.have}`)).join('')}`;
+    else msg = `<b class="warn">器具表の数${times(t.near)}と違います</b>：${t.rows.map(r => { const d = r.have - r.table * t.near;
+      return kb(r.k, `${nm(r.k)}${r.have}${d ? `<small class="warn">（${Math.abs(d)}つ${d < 0 ? '足りない' : '多い'}）</small>` : ''}`); }).join('')}`;
+    const notes = [];
+    if (extra) notes.push(`器具表に無い種類：${extra}`);
+    if (t.unk) notes.push(`種類が分からない候補 ${t.unk} 個は数えていません。`);
+    if (handS) notes.push(`②器具表で手で足した器具（${handS}）は比べていません。`);
+    if (t.rows.length === 1) notes.push('器具表で比べられる種類が1つだけなので、数が合っても確かめにはなりません。');
+    notes.push('器具表の数は、入れた表の「1部屋の数」を全部足した物です。数が合っても、場所や種類の取り違えは分かりません。種類をタップすると、その印が図面で光ります。');
+    box.innerHTML = `<p>${msg}</p>${notes.map(x => `<p class="note">${x}</p>`).join('')}`;
+    box.hidden = false;
+    box.querySelectorAll('[data-hl]').forEach(b => b.onclick = () => { ui.hl = ui.hl === b.dataset.hl ? null : b.dataset.hl; overlay(); });
   }
   const snapGlyph = (k, u) => { const r = 7 * u;
     return k === 'end' ? `<rect x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}"/>` : k === 'cross' ? `<path d="M${-r},${-r}L${r},${r}M${-r},${r}L${r},${-r}"/>`

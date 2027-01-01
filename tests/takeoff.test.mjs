@@ -1,6 +1,6 @@
 /* 配管の目安のテスト（作った点だけ） */
 import assert from 'node:assert/strict';
-import { pipeRuns, ptToM, autoPoints, elbowPath, sysOfText, drainTo, rereadSystems } from '../js/takeoff.js';
+import { pipeRuns, ptToM, autoPoints, elbowPath, sysOfText, drainTo, rereadSystems, tableMatch } from '../js/takeoff.js';
 
 const mm = v => v / (25.4 / 72) / 50;                 // 1/50 の図面で v mm になるポイント
 const P = (id, type, x, y, o = {}) => ({ id, type, x: mm(x), y: mm(y), ...o });
@@ -77,5 +77,26 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
   // 何も書いてない PS だけの時は、今までと同じ（一番近い PS）
   const plain = pipeRuns([{ id: 'p', type: 'ps', x: 0, y: 0 }, { id: 'q', type: 'ps', x: 100, y: 0 }, { id: 'w', type: 'wc', x: 90, y: 0 }], 50).rows[0];
   assert.equal(plain.ps, 'q');
+}
+{ // 器具表の1部屋の数と、平面図の印の数を比べる（作った印だけ）
+  const per = { wc: 2, basin: 2, hand: 1, sink: 1, tap: 6, other: 3 };
+  const mk = (type, extra = {}) => ({ id: Math.random().toString(36).slice(2), type, x: 0, y: 0, ...extra });
+  const c = { auto: true };
+  const one = [mk('wc', c), mk('wc', c), mk('basin', c), mk('basin'), mk('hand', c), mk('sink', c), mk('bath', c), mk('other', { auto: true, unk: true }), mk('ps', c)];
+  let t = tableMatch(per, one);
+  assert.equal(t.times, 1); assert.deepEqual(t.extra, { bath: 1 }); assert.equal(t.unk, 1);
+  assert.deepEqual(t.rows.map(r => r.k).sort(), ['basin', 'hand', 'sink', 'wc']);   // 水栓・そのほかは比べない
+  // 3部屋分
+  const three = [0, 1, 2].flatMap(() => [mk('wc'), mk('wc'), mk('basin'), mk('basin'), mk('hand'), mk('sink')]);
+  t = tableMatch(per, three); assert.equal(t.times, 3);
+  // 足りない・多い
+  t = tableMatch(per, [mk('wc', c), mk('basin', c), mk('basin', c), mk('basin', c), mk('hand', c), mk('sink', c)]);
+  assert.equal(t.times, 0); assert.equal(t.near, 1);
+  assert.deepEqual(t.rows.filter(r => r.have !== r.table).map(r => [r.k, r.have - r.table]), [['wc', -1], ['basin', 1]]);
+  // 種類が分からない候補は数えない（手洗器か分からない物で数が合ったことにしない）
+  t = tableMatch(per, [mk('wc'), mk('wc'), mk('basin'), mk('basin'), mk('sink'), mk('hand', { auto: true, unk: true })]);
+  assert.equal(t.times, 0); assert.equal(t.unk, 1);
+  // 器具表に比べる種類が無い時
+  t = tableMatch({ tap: 2 }, one); assert.equal(t.rows.length, 0); assert.equal(t.times, 0);
 }
 console.log('takeoff ok');

@@ -29,6 +29,25 @@ export const isUnknown = m => !!(m && m.unk);
 export const adopt = m => { delete m.auto; delete m.why; delete m.unk; return m; };
 export const SYSTEMS = ['給水', '給湯', '汚水', '雑排水', '温泉排水'];
 
+/* 器具表の1部屋の数と、1枚の平面図の印の数を種類ごとに比べる（水栓・そのほかは比べない）。
+   perRoom：{ 種類: 1部屋の数 }。印は、確かめた物と種類の分かる候補を数える（種類が分からない候補は数えない）。
+   times：全部の種類がそろって器具表の数の n 倍になる時の n（合わない時は 0）。
+   near：合わない時に比べる倍数（印の合計 ÷ 表の合計 を丸めた物、1 以上）。
+   数が合っても、場所・種類の取り違えは分からない（まとめてよしにする根拠には使わない。Codex の測定） */
+const NOCMP = ['tap', 'other'];
+export function tableMatch(perRoom, marks) {
+  const ms = (marks || []).filter(m => KINDS[m.type] && !NOCMP.includes(m.type) && !isUnknown(m));
+  const rows = Object.entries(perRoom || {}).filter(([k, q]) => KINDS[k] && !NOCMP.includes(k) && q > 0)
+    .map(([k, table]) => { const of = ms.filter(m => m.type === k); return { k, table, have: of.length, cand: of.filter(isCandidate).length }; });
+  const extra = {}; ms.forEach(m => { if (!rows.some(r => r.k === m.type)) extra[m.type] = (extra[m.type] || 0) + 1; });
+  const unk = (marks || []).filter(m => isCandidate(m) && isUnknown(m)).length;
+  if (!rows.length) return { rows, times: 0, near: 0, extra, unk };
+  const t = rows[0].have / rows[0].table;
+  const times = Number.isInteger(t) && t >= 1 && rows.every(r => r.have === t * r.table) ? t : 0;
+  const near = times || Math.max(1, Math.round(rows.reduce((a, r) => a + r.have, 0) / rows.reduce((a, r) => a + r.table, 0)));
+  return { rows, times, near, extra, unk };
+}
+
 /* PDF のポイントを実寸の m に（縮尺 1/N） */
 export const ptToM = (pt, N) => pt * PT_MM * N / 1000;
 const manhattan = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
